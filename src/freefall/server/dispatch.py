@@ -370,6 +370,10 @@ RECOVERY_HINTS = {
     "listed element does what you need, say so with say and ask the user to switch to Drive mode.",
     "element_no_action": "that element cannot be pressed from Background mode (it offers no press action). Use "
     "another listed element that leads to the same place, or say so with say and ask the user for Drive mode.",
+    # Windows Background mode posts messages, which carry no modifier state.
+    "background_modifiers": "shortcuts with ctrl, alt, shift or win cannot be sent in Background mode on "
+    "Windows. Use single keys instead (arrows to move, backspace or delete to remove, then type), or the "
+    "listed elements; if only a shortcut will do, say so with say and ask the user to switch to Drive mode.",
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
