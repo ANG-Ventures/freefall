@@ -249,7 +249,19 @@ mod linux {
                     })?),
                     _ => None,
                 };
-                let mut session = portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive)?;
+                // The share picked on the first run is restored on later runs
+                // for the same target (FREEFALL_SCREENCAST_RESTORE=0: ask each time).
+                let restore = crate::portal::restore_enabled(std::env::var("FREEFALL_SCREENCAST_RESTORE").ok())
+                    .then(|| {
+                        crate::portal::restore_token_path(
+                            std::env::var("XDG_STATE_HOME").ok(),
+                            std::env::var("HOME").ok(),
+                            private,
+                        )
+                    })
+                    .flatten();
+                let mut session =
+                    portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive, restore.as_deref())?;
                 let frames = frame_source(session.fd.take().ok_or("no PipeWire remote")?, session.stream.node)?;
                 let session = std::rc::Rc::new(session);
                 let capture = portal_dbus::PortalCapture::new(session.clone(), frames, target);

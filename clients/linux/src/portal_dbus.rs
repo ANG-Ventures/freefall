@@ -134,8 +134,19 @@ impl Portal {
     }
 
     /// Start a screencast (and, for drive mode, remote input in the same
-    /// session). Shows the compositor's picker.
-    pub fn start(mut self, private: bool, remote: bool) -> Result<PortalSession, String> {
+    /// session). Shows the compositor's picker, unless `restore` names a
+    /// token file from an earlier run whose choice the compositor restores
+    /// (screencast only; portal::restore_token_path).
+    pub fn start(
+        mut self,
+        private: bool,
+        remote: bool,
+        restore: Option<&std::path::Path>,
+    ) -> Result<PortalSession, String> {
+        let restore = restore.filter(|_| !remote);
+        let token_in = restore
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|raw| portal::parse_restore_token(&raw));
         const SC: &str = "org.freedesktop.portal.ScreenCast";
         const RD: &str = "org.freedesktop.portal.RemoteDesktop";
         let session = self.create_session(if remote { RD } else { SC })?;
@@ -147,12 +158,23 @@ impl Portal {
             o.insert("types", Value::from(portal::DEVICE_KEYBOARD | portal::DEVICE_POINTER));
             self.request(RD, "SelectDevices", &token, &(&handle, o))?;
         }
+        // Persisting asks the compositor to hand back a restore token after
+        // Start; the next run sends it and the picker is skipped.
+        let persist = |o: &mut Options| {
+            if restore.is_some() {
+                o.insert("persist_mode", Value::from(portal::PERSIST_UNTIL_REVOKED));
+                if let Some(t) = &token_in {
+                    o.insert("restore_token", Value::from(t.clone()));
+                }
+            }
+        };
         let token = self.token();
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
         o.insert("types", Value::from(portal::source_type(private)));
         o.insert("multiple", Value::from(false));
         o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
+        persist(&mut o);
         if self.request(SC, "SelectSources", &token, &(&handle, o)).is_err() {
             // Some backends do not offer an embedded cursor: ask without it.
             let token = self.token();
@@ -160,6 +182,7 @@ impl Portal {
             o.insert("handle_token", Value::from(token.as_str()));
             o.insert("types", Value::from(portal::source_type(private)));
             o.insert("multiple", Value::from(false));
+            persist(&mut o);
             self.request(SC, "SelectSources", &token, &(&handle, o))?;
         }
         let token = self.token();
@@ -170,6 +193,10 @@ impl Portal {
         let stream = streams.into_iter().next().ok_or("the portal started no stream")?;
         if private && stream.source_type.is_some_and(|t| t != portal::SOURCE_WINDOW) {
             return Err("Private mode needs a window, and a whole screen was picked".into());
+        }
+        // A token is single use: keep the new one (or drop a stale one).
+        if let Some(path) = restore {
+            save_restore_token(path, results.get("restore_token"));
         }
         let fd: OwnedFd = self
             .conn
@@ -190,6 +217,34 @@ impl Portal {
             stream,
             fd: Some(fd),
         })
+    }
+}
+
+/// Store Start's `restore_token` (owner-only file), or remove the old one
+/// when the compositor gave none. Best effort: a failure only means the
+/// picker shows again next run.
+fn save_restore_token(path: &std::path::Path, token: Option<&OwnedValue>) {
+    let token = token.and_then(|v| match &**v {
+        Value::Str(s) => portal::parse_restore_token(s.as_str()),
+        _ => None,
+    });
+    let Some(token) = token else {
+        let _ = std::fs::remove_file(path);
+        return;
+    };
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+    {
+        let _ = writeln!(f, "{token}");
     }
 }
 
