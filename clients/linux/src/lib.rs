@@ -243,6 +243,9 @@ mod linux {
                 })
             }
             DisplayServer::Wayland => {
+                if let Some(a) = atspi.as_mut() {
+                    a.set_coords(crate::atspi::extents_coords(true));
+                }
                 let target = match (private, atspi.as_mut()) {
                     (Some(name), Some(a)) => Some(target::resolve_waiting(name, REGISTER_WAIT, REGISTER_POLL, || {
                         atspi_candidates(a, &probe)

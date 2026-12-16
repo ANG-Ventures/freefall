@@ -43,6 +43,20 @@ pub fn role(name: &str) -> (&'static str, bool) {
 /// as the name so a translated role name can not hide a password field).
 pub const ROLE_PASSWORD_TEXT: u32 = 40;
 
+/// ATSPI_COORD_TYPE_SCREEN and ATSPI_COORD_TYPE_WINDOW.
+pub const COORD_SCREEN: u32 = 0;
+pub const COORD_WINDOW: u32 = 1;
+
+/// Which extents to ask Component.GetExtents for. On Wayland a client can
+/// not know where its window is, so toolkits answer screen extents with the
+/// window's origin at 0,0 (GTK 4 gives x = y = 0 for every element), while
+/// window extents are right. AT-SPI is read only in Private mode, whose
+/// Wayland stream is that one window with its origin at 0,0, so window
+/// extents line up with the frame there; X11 keeps screen extents.
+pub fn extents_coords(wayland: bool) -> u32 {
+    if wayland { COORD_WINDOW } else { COORD_SCREEN }
+}
+
 /// AtspiStateType bits used here.
 pub mod state {
     pub const ENABLED: u32 = 8;
@@ -658,6 +672,18 @@ pub mod tests {
         };
         let (roots, listed) = read_tree(&mut bus, reused, &probe, [0.0, 0.0, 10.0, 10.0], [10, 10]).unwrap();
         assert!(roots.is_empty() && listed.is_empty() && bus.info_reads.is_empty());
+    }
+
+    #[test]
+    fn wayland_reads_window_extents() {
+        assert_eq!(extents_coords(true), COORD_WINDOW);
+        assert_eq!(extents_coords(false), COORD_SCREEN);
+        // GTK 4 on GNOME Wayland, one Settings sidebar row: screen extents
+        // (0, 0, 233, 44) put every row at the window corner; window extents
+        // (6, 197, 233, 44) place it in the frame of the window stream.
+        let region = [0.0, 0.0, 980.0, 640.0];
+        assert_eq!(to_frame([0, 0, 233, 44], region, [980, 640]), [0, 0, 233, 44]);
+        assert_eq!(to_frame([6, 197, 233, 44], region, [980, 640]), [6, 197, 233, 44]);
     }
 
     #[test]
