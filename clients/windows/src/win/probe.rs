@@ -132,6 +132,22 @@ fn hosted(h: HWND, class: &str) -> Vec<(String, u32, isize)> {
         .collect()
 }
 
+/// The visible classic edit controls (`uia::types_by_message`) inside a
+/// window that belong to the same process as the window.
+pub fn edit_children(h: HWND) -> Vec<isize> {
+    let mut children: Vec<HWND> = Vec::new();
+    // SAFETY: the callback only pushes into `children`, which outlives the call.
+    let _ = unsafe { EnumChildWindows(Some(h), Some(collect), LPARAM(&mut children as *mut Vec<HWND> as isize)) };
+    let pid = pid_of(h);
+    children
+        .into_iter()
+        // SAFETY: a read-only query on a window handle.
+        .filter(|c| pid_of(*c) == pid && unsafe { IsWindowVisible(*c) }.as_bool())
+        .filter(|c| crate::uia::types_by_message(&class_name(*c)))
+        .map(|c| c.0 as isize)
+        .collect()
+}
+
 /// The app process a top-level window belongs to, and the window UI
 /// Automation starts from (a Store app's CoreWindow, else the window).
 pub fn owner_of(h: HWND) -> (u32, isize) {

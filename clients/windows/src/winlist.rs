@@ -144,6 +144,19 @@ pub fn first_window(candidates: &[isize], fallback: isize) -> isize {
     candidates.iter().copied().find(|h| *h != 0).unwrap_or(fallback)
 }
 
+/// Where Background keys go when Windows reports no focus, caret or active
+/// window for the target's thread (it does not while the app is in the
+/// background): its one visible classic edit control (Windows 11 Notepad's
+/// text area, which takes posted keys; its top-level window drops them),
+/// else `fallback`. With two or more edit controls there is no guess.
+pub fn key_window(candidates: &[isize], edits: &[isize], fallback: isize) -> isize {
+    match (candidates.iter().copied().find(|h| *h != 0), edits) {
+        (Some(h), _) => h,
+        (None, [one]) => *one,
+        (None, _) => fallback,
+    }
+}
+
 /// `--private NAME`: the executable's file stem, case-insensitive
 /// (`notepad`, `Notepad.exe` and a full path all match notepad.exe).
 pub fn exe_matches(image_path: &str, name: &str) -> bool {
@@ -368,6 +381,14 @@ mod tests {
         );
         assert_eq!(first_window(&[0, 0, 9], 1), 9);
         assert_eq!(first_window(&[0, 0, 0], 1), 1, "the topmost window last");
+    }
+
+    #[test]
+    fn background_keys_go_to_the_only_edit_control_when_windows_reports_no_focus() {
+        assert_eq!(key_window(&[0, 8, 9], &[5], 1), 8, "a reported window wins");
+        assert_eq!(key_window(&[0, 0, 0], &[5], 1), 5);
+        assert_eq!(key_window(&[0, 0, 0], &[], 1), 1);
+        assert_eq!(key_window(&[0, 0, 0], &[5, 6], 1), 1, "two edit controls: no guess");
     }
 
     #[test]
