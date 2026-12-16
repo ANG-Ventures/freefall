@@ -46,8 +46,9 @@ fn owned_by(h: HWND, target: TargetBinding) -> bool {
 
 /// The target's control that takes keys: the thread's focus window; when
 /// that is null (the app is in the background, so Windows reports no
-/// focus), the caret's window, then the thread's active window, then the
-/// topmost window. Each candidate must belong to the target.
+/// focus), the caret's window, then the thread's active window, then its
+/// one visible classic edit control, then the topmost window. Each
+/// candidate must belong to the target.
 fn focus_window(target: TargetBinding) -> Result<HWND, String> {
     let windows = probe::windows();
     let top = winlist::paint_order(&windows, target)
@@ -68,7 +69,11 @@ fn focus_window(target: TargetBinding) -> Result<HWND, String> {
         } else {
             [0; 3]
         };
-        let h = probe::hwnd(winlist::first_window(&candidates, top.0 as isize));
+        let h = probe::hwnd(winlist::key_window(
+            &candidates,
+            &probe::edit_children(top),
+            top.0 as isize,
+        ));
         if !owned_by(h, target) {
             return Err("off_target_window".into());
         }
