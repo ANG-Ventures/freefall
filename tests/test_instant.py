@@ -523,6 +523,7 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
         ("open YouTube", 'open "YouTube"', "off_target_app", "only acts in its target app"),
     ],
 )
+@pytest.mark.skip(reason="fleet branch: an unknown 'open X' goes to the model (fork-only patch, issue 832)")
 def test_open_refusals_stay_instant_and_never_call_planner(
     monkeypatch, request_text, expected_line, refusal, expected_err
 ):
