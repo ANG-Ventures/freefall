@@ -153,6 +153,23 @@ LINUX_BACKGROUND_HINT = (
     "listed, say so with say."
 )
 
+# Windows Background mode posts window messages to the bound app and acts on
+# its elements through UI Automation. Single keys reach the app; shortcuts
+# with modifiers are refused (posted messages carry no modifier state); and
+# UI Automation presses can bring the app to the front, which typed keys do
+# not.
+WINDOWS_BACKGROUND_HINT = (
+    "Mode: background on Windows. You act inside this app while the user keeps their own pointer and keyboard "
+    'focus. Use the listed elements (press #N, type #N "text"), or keys: type "..." and single keys such as '
+    "enter, tab, backspace, delete, home, end and the arrows reach the app. Shortcuts with ctrl, alt, shift or "
+    "win are refused here. Write a key once per press (press backspace, press backspace): xN repeats clicks "
+    'only. To change a word, delete back to it from the end with backspace and type the rest again with type #N "...". '
+    "Pressing an element can bring the app to the front, typed keys never do: when the app takes "
+    'typed keys (a calculator takes digits, operators and =), type them with type "..." instead of pressing its '
+    "buttons. Clicks land only where no other window covers "
+    "the app."
+)
+
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
 
 POINT_PROMPT = """
