@@ -1230,6 +1230,7 @@ class Session:
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         b = None
+        instant_logged = False
         status = "stopped"
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
@@ -1246,6 +1247,20 @@ class Session:
                 await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
+            if (
+                intent.kind == "open"
+                and failed
+                and str(failed[0].extra.get("error") or "").split(":")[0] == "open_not_found"
+                and self.planner_fallback_ok()
+            ):
+                # "Open the Displays settings pane" reads like `open <app>` but names
+                # no app or folder: it is a task for the model, not a dead end.
+                self.tasks.note("instant open found no app or folder by that name; planning with the model", t.id)
+                if self.telemetry:
+                    self._log_instant(intent.kind, "fallback", b.timings)
+                instant_logged = True
+                planner = self.brain(None, decider, planning=True)
+                return await self.plan(planner, t)
             if failed or len(b.timings) < len(lines):
                 self.stopped.add(t.id)
                 why = (
@@ -1284,12 +1299,24 @@ class Session:
             status = "error"
             await self.task_crashed(t, exc)
         finally:
-            if self.telemetry:
+            if self.telemetry and not instant_logged:
                 self._log_instant(intent.kind, status, b.timings if b else ())
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
+
+    def planner_fallback_ok(self) -> bool:
+        """May a failed instant command be handed to the configured planner?
+        Only a real model with its key set; never a scripted (fake:) one."""
+        spec = self.cfg.provider
+        if scripted(spec):
+            return False
+        try:
+            self.require_key(spec)
+        except MissingKey:
+            return False
+        return True
 
     def _log_instant(self, kind, status, timings):
         # Omit arguments, client errors and the placeholder model timestamps from raw().
