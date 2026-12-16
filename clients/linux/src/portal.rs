@@ -27,6 +27,64 @@ pub const CURSOR_EMBEDDED: u32 = 2;
 /// How long a started stream may take to deliver its first frame.
 pub const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// ScreenCast persist mode: keep the user's choice until they revoke it, so a
+/// later run restores the same window or screen without the picker.
+pub const PERSIST_UNTIL_REVOKED: u32 = 2;
+
+/// Where the restore token for one target is kept:
+/// `$XDG_STATE_HOME/freefall/screencast/<key>.token` (else
+/// `~/.local/state/...`). One token per Private-mode app name, and one for
+/// full screen, so a share picked for one app is never reused for another.
+/// Delete the file (or the folder) to be asked again.
+pub fn restore_token_path(
+    state_home: Option<String>,
+    home: Option<String>,
+    private: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    let abs = |s: String| {
+        std::path::Path::new(&s)
+            .is_absolute()
+            .then(|| std::path::PathBuf::from(s))
+    };
+    let base = match state_home.and_then(abs) {
+        Some(d) => d,
+        None => home.and_then(abs)?.join(".local/state"),
+    };
+    let key = match private {
+        Some(name) => {
+            let safe: String = name
+                .trim()
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let safe = safe.trim_start_matches('.').to_lowercase();
+            if safe.is_empty() {
+                return None;
+            }
+            format!("app-{safe}")
+        }
+        None => "screen".into(),
+    };
+    Some(base.join("freefall").join("screencast").join(format!("{key}.token")))
+}
+
+/// A token read back from disk: one printable line, or nothing.
+pub fn parse_restore_token(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    (!t.is_empty() && t.len() <= 512 && t.chars().all(|c| c.is_ascii_graphic())).then(|| t.to_string())
+}
+
+/// `FREEFALL_SCREENCAST_RESTORE=0` turns restoring off (the picker every run).
+pub fn restore_enabled(env: Option<String>) -> bool {
+    !matches!(env.as_deref().map(str::trim), Some("0" | "false" | "no" | "off"))
+}
+
 pub fn source_type(private: bool) -> u32 {
     if private { SOURCE_WINDOW } else { SOURCE_MONITOR }
 }
@@ -212,6 +270,34 @@ mod tests {
                 }]
             );
         }
+    }
+
+    #[test]
+    fn restore_tokens_are_kept_per_target_in_the_state_folder() {
+        let p = |s: Option<&str>, h: Option<&str>, app: Option<&str>| {
+            restore_token_path(s.map(Into::into), h.map(Into::into), app).map(|p| p.display().to_string())
+        };
+        assert_eq!(
+            p(Some("/s"), Some("/home/u"), Some("gnome-calculator")).as_deref(),
+            Some("/s/freefall/screencast/app-gnome-calculator.token")
+        );
+        assert_eq!(
+            p(None, Some("/home/u"), None).as_deref(),
+            Some("/home/u/.local/state/freefall/screencast/screen.token")
+        );
+        // A name can not leave the folder or hide as a dotfile.
+        assert_eq!(
+            p(Some("/s"), None, Some("../Text Editor")).as_deref(),
+            Some("/s/freefall/screencast/app-_text_editor.token")
+        );
+        assert_ne!(p(Some("/s"), None, Some("A")), p(Some("/s"), None, Some("B")));
+        assert_eq!(p(Some("rel"), None, None), None, "a relative state dir is ignored");
+        assert_eq!(p(Some("/s"), None, Some("  ")), None);
+        assert_eq!(parse_restore_token(" 3f2a-b9\n").as_deref(), Some("3f2a-b9"));
+        assert_eq!(parse_restore_token(""), None);
+        assert_eq!(parse_restore_token("a b"), None);
+        assert!(restore_enabled(None) && restore_enabled(Some("1".into())));
+        assert!(!restore_enabled(Some("0".into())) && !restore_enabled(Some("off".into())));
     }
 
     #[test]
