@@ -95,13 +95,15 @@ def test_code_fences_and_flush():
 def test_a_reply_that_starts_over_runs_once():
     # The plan, a fence, a correction, the plan again: only the first copy runs.
     p = LineParser()
-    text = 'type #1 "hello"\npress backspace\n```\n\nWait, no code fences. Correcting:\n\ntype #1 "hello"\npress backspace'
+    text = (
+        'type #1 "hello"\npress backspace\n```\n\nWait, no code fences. Correcting:\n\ntype #1 "hello"\npress backspace'
+    )
     out = p.feed(text) + p.flush()
     assert [c.raw for c in out] == ['type #1 "hello"', "press backspace"]
     assert p.cut_why == "a code fence after the commands" and len(p.cut) == 4
     # No fence, but prose and then the first command again: same.
     p = LineParser()
-    out = p.feed('press return\npress tab\nSorry, again:\npress return\npress tab\n') + p.flush()
+    out = p.feed("press return\npress tab\nSorry, again:\npress return\npress tab\n") + p.flush()
     assert [c.raw for c in out] == ["press return", "press tab"] and p.cut_why == "the plan written a second time"
     # A command written twice in a row, or a fenced block before any command, is not a restart.
     p = LineParser()
