@@ -214,4 +214,24 @@ impl Source for DbusSource {
             Err("bad_command: the field refused the text".into())
         }
     }
+
+    fn set_text(&mut self, o: &ObjRef, text: &str) -> Result<(), String> {
+        let read = |s: &mut Self| -> Option<String> { s.call(&o.bus, &o.path, TEXT, "GetText", &(0i32, -1i32)).ok() };
+        // SetTextContents where the toolkit has it; otherwise delete it all
+        // and insert. Either way the read-back decides.
+        let set: bool = self
+            .call(&o.bus, &o.path, EDITABLE, "SetTextContents", &(text,))
+            .unwrap_or(false);
+        if !(set && read(self).as_deref() == Some(text)) {
+            let count: i32 = self.prop(&o.bus, &o.path, TEXT, "CharacterCount")?;
+            let _: bool = self.call(&o.bus, &o.path, EDITABLE, "DeleteText", &(0i32, count))?;
+            let length = text.chars().count() as i32;
+            let _: bool = self.call(&o.bus, &o.path, EDITABLE, "InsertText", &(0i32, text, length))?;
+        }
+        if read(self).as_deref() == Some(text) {
+            Ok(())
+        } else {
+            Err("bad_command: the field did not take the new text".into())
+        }
+    }
 }
