@@ -17,7 +17,7 @@ import asyncio
 
 import pytest
 
-from freefall.brain.prompt import BACKGROUND_HINT, LINUX_BACKGROUND_HINT, system_prompt
+from freefall.brain.prompt import BACKGROUND_HINT, LINUX_BACKGROUND_HINT, WINDOWS_BACKGROUND_HINT, system_prompt
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
@@ -148,6 +148,40 @@ def test_linux_background_is_told_it_is_element_only_and_a_refused_click_is_feed
     assert RECOVERY_HINTS["element_no_action"] in seen[2][1]
     # Never on another OS, and never recovered in Drive mode.
     assert recoverable(clicked, "drive") is None and recoverable(no_action, "drive") is None
+
+
+def test_windows_background_is_told_about_keys_and_a_refused_shortcut_is_feedback(monkeypatch):
+    # The Windows client posts messages in Background mode: single keys reach
+    # the app, shortcuts with modifiers are refused (`background_modifiers`).
+    # The planner is told so every turn, and a refused shortcut goes back to
+    # it instead of ending the task.
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, [["press ctrl+shift+left"], ["press backspace"], ['done "edited"']], seen)
+    refused = "background_modifiers: shortcuts with modifiers need drive mode on Windows"
+
+    async def run():
+        async with client("background", platform="windows") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="change the last word")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == "press ctrl+shift+left"
+            await refuse(ws, first, refused)
+            second = (await until(ws, "computer.commands"))["cmds"][0]
+            assert second["line"] == "press backspace"
+            await ack(ws, second)
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            assert last["line"] == 'done "edited"'
+            await ack(ws, last)
+            await until(ws, "task.updated", state="done")
+            assert not s.stopped
+
+    asyncio.run(run())
+    assert WINDOWS_BACKGROUND_HINT in seen[0][1]
+    assert BACKGROUND_HINT not in seen[0][1] and LINUX_BACKGROUND_HINT not in seen[0][1]
+    assert "did not run (background_modifiers)" in seen[1][1]
+    assert RECOVERY_HINTS["background_modifiers"] in seen[1][1]
+    assert recoverable(refused, "drive") is None
 
 
 @pytest.mark.parametrize(
