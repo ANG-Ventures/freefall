@@ -144,6 +144,15 @@ BACKGROUND_HINT = (
     "typing or pressing keys there."
 )
 
+# Linux Background mode has no pointer and no keys at all: the client acts
+# through the app's accessibility elements only, and refuses anything else.
+LINUX_BACKGROUND_HINT = (
+    "Mode: background on Linux. You act only through the app's listed elements: press #N to press a button, "
+    'tab, checkbox or menu item, and type #N "text" to type into a field. Clicks, drags, scrolls, key presses '
+    "and type without #N are refused, so never use coordinates or keys here. If the element you need is not "
+    "listed, say so with say."
+)
+
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
 
 POINT_PROMPT = """

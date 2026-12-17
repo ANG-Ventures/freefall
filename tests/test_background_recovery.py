@@ -17,7 +17,7 @@ import asyncio
 
 import pytest
 
-from freefall.brain.prompt import BACKGROUND_HINT, system_prompt
+from freefall.brain.prompt import BACKGROUND_HINT, LINUX_BACKGROUND_HINT, system_prompt
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
@@ -111,6 +111,43 @@ def test_background_focus_refusal_reaches_the_planner_with_its_reason(monkeypatc
     feedback = seen[1][1]
     assert "click 10 10 did not run (background_focus)" in feedback
     assert RECOVERY_HINTS["background_focus"] in feedback and "Drive mode" in feedback
+
+
+def test_linux_background_is_told_it_is_element_only_and_a_refused_click_is_feedback(monkeypatch):
+    # The Linux client acts through AT-SPI only in Background mode and
+    # refuses pointer and key lines (`elements_only`). The planner is told so
+    # every turn, and a refused click goes back to it instead of ending the
+    # task; an element without a press action (GTK 4 list rows) likewise.
+    as_brain_host(monkeypatch, "linux")
+    seen = []
+    planner(monkeypatch, [["click 10 10"], ["click 20 20"], ['done "pressed"']], seen)
+    clicked = "elements_only: background mode on Linux acts on elements only (press #N, type #N, focus #N)"
+    no_action = "element_no_action: the element has no action"
+
+    async def run():
+        async with client("background", platform="linux") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="press the Displays row")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == "click 10 10"
+            await refuse(ws, first, clicked)
+            second = (await until(ws, "computer.commands"))["cmds"][0]
+            assert second["line"] == "click 20 20"  # the brain routes on the error, not the line
+            await refuse(ws, second, no_action)
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            assert last["line"] == 'done "pressed"'
+            await ack(ws, last)
+            await until(ws, "task.updated", state="done")
+            assert not s.stopped
+
+    asyncio.run(run())
+    assert LINUX_BACKGROUND_HINT in seen[0][1] and BACKGROUND_HINT not in seen[0][1]
+    assert "click 10 10 did not run (elements_only)" in seen[1][1]
+    assert RECOVERY_HINTS["elements_only"] in seen[1][1]
+    assert "click 20 20 did not run (element_no_action)" in seen[2][1]
+    assert RECOVERY_HINTS["element_no_action"] in seen[2][1]
+    # Never on another OS, and never recovered in Drive mode.
+    assert recoverable(clicked, "drive") is None and recoverable(no_action, "drive") is None
 
 
 @pytest.mark.parametrize(
