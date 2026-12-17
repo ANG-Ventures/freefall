@@ -1918,6 +1918,14 @@ class Brain:
             reordered_chunks=guard.reordered,
             restarts=guard.restarts,
         )
+        if parser.cut_why:
+            # The reply started over after its commands: the second copy never ran.
+            self.print(f"reply cut at {parser.cut_why}: {len(parser.cut)} line(s) not run")
+            self._log("reply_cut", turn=turn, why=parser.cut_why, lines=parser.cut[:20])
+            self.feedback.append(
+                f"Your last reply went on after its commands with {parser.cut_why}; only the lines before that ran. "
+                "Look at the new screenshot and plan from there. Write each command once, with no code fences."
+            )
         if n_cmds == 0:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:

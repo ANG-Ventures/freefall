@@ -1044,11 +1044,12 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
 }
 
 #[test]
-fn linux_background_select_all_then_type_replaces_the_field_text() {
-    // Linux Background posts no key at all: `press ctrl+a` is remembered and
-    // the next `type #N` replaces the field's text through accessibility.
-    // Anything else in between drops it; other platforms and keys are unchanged.
-    for platform in ["linux", "windows"] {
+fn background_select_all_then_type_replaces_the_field_text() {
+    // Background mode on Linux (no keys) and Windows (no modifiers): `press
+    // ctrl+a` is remembered and the next `type #N` replaces the field's text
+    // through accessibility. Anything else in between drops it; macOS and
+    // other keys are unchanged.
+    for platform in ["linux", "windows", "macos"] {
         let (client_end, brain_end) = mem_pair();
         let (backends, h) = fakes::backends(Some(APP));
         let mut cfg = ClientConfig::new("freefall-test/0.1");
@@ -1095,7 +1096,7 @@ fn linux_background_select_all_then_type_replaces_the_field_text() {
         );
         assert_eq!(r.len(), 8, "{r:?}");
         let acted: Vec<AxAction> = h.acted.borrow().iter().map(|(_, a)| a.clone()).collect();
-        if platform == "linux" {
+        if platform != "macos" {
             assert_eq!(r[1]["observed"]["via"], json!("ax-select-all"), "{}", r[1]);
             assert_eq!(r[2]["observed"]["via"], json!("ax-value"), "{}", r[2]);
             assert_eq!(r[4]["observed"]["via"], json!("ax-select-all"), "{}", r[4]);
@@ -1111,7 +1112,7 @@ fn linux_background_select_all_then_type_replaces_the_field_text() {
                 "a select-all holds for the next line only"
             );
         } else {
-            // Windows keeps its own key path: no replace without the key.
+            // macOS posts the real shortcut: no replace by element.
             assert!(acted.iter().all(|a| !matches!(a, AxAction::Replace(_))), "{acted:?}");
             assert_ne!(r[1]["observed"]["via"], json!("ax-select-all"), "{}", r[1]);
         }

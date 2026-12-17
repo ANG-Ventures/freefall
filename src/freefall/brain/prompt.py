@@ -144,12 +144,19 @@ BACKGROUND_HINT = (
     "typing or pressing keys there."
 )
 
+# Changing text in Background mode is said the same way on every OS that has a
+# background hint: the client holds `press ctrl+a` and the next `type #N` sets
+# the field's whole text by element (the macOS shape is cmd+a, then type).
+EDIT_TEXT_HINT = (
+    'type #N "text" types into a field and adds to what is there. To change text already in a field, write '
+    'press ctrl+a, then type #N "the whole new text": together they replace it.'
+)
+
 # Linux Background mode has no pointer and no keys at all: the client acts
 # through the app's accessibility elements only, and refuses anything else.
 LINUX_BACKGROUND_HINT = (
     "Mode: background on Linux. You act only through the app's listed elements: press #N to press a button, "
-    'tab, checkbox or menu item, and type #N "text" to type into a field (it adds to what is there). To change '
-    'text already in a field, write press ctrl+a, then type #N "the whole new text": together they replace it. '
+    "tab, checkbox or menu item. " + EDIT_TEXT_HINT + " "
     "Other clicks, drags, scrolls, key presses and type without #N are refused, so never use coordinates or "
     "other keys here. If the element you need is not listed, say so with say."
 )
@@ -163,12 +170,11 @@ WINDOWS_BACKGROUND_HINT = (
     "Mode: background on Windows. You act inside this app while the user keeps their own pointer and keyboard "
     'focus. Use the listed elements (press #N, type #N "text"), or keys: type "..." and single keys such as '
     "enter, tab, backspace, delete, home, end and the arrows reach the app. Shortcuts with ctrl, alt, shift or "
-    "win are refused here. Write a key once per press (press backspace, press backspace): xN repeats clicks "
-    'only. To change a word, delete back to it from the end with backspace and type the rest again with type #N "...". '
-    "Pressing an element can bring the app to the front, typed keys never do: when the app takes "
-    'typed keys (a calculator takes digits, operators and =), type them with type "..." instead of pressing its '
-    "buttons. Clicks land only where no other window covers "
-    "the app."
+    "win are refused here, except press ctrl+a just before type #N. " + EDIT_TEXT_HINT + " Write a key once per "
+    "press (press backspace, press backspace): xN repeats clicks only. Pressing an element can bring the app to "
+    "the front, typed keys never do. So in a calculator never press its buttons: type the whole sum as keys in "
+    'one line, digits, operators and = (type "7*6="), and read the result from the screen. Clicks land only '
+    "where no other window covers the app."
 )
 
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"

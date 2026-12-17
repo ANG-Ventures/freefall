@@ -373,8 +373,9 @@ RECOVERY_HINTS = {
     "another listed element that leads to the same place, or say so with say and ask the user for Drive mode.",
     # Windows Background mode posts messages, which carry no modifier state.
     "background_modifiers": "shortcuts with ctrl, alt, shift or win cannot be sent in Background mode on "
-    "Windows. Use single keys instead (arrows to move, backspace or delete to remove, then type), or the "
-    "listed elements; if only a shortcut will do, say so with say and ask the user to switch to Drive mode.",
+    'Windows. To replace a field\'s text, press ctrl+a then type #N "the whole new text". Otherwise use single '
+    "keys (arrows to move, backspace or delete to remove, then type) or the listed elements; if only a shortcut "
+    "will do, say so with say and ask the user to switch to Drive mode.",
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it

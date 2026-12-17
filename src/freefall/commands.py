@@ -640,6 +640,13 @@ class LineParser:
     count: int = 0
     in_fence: bool = False
     prose: list[str] = field(default_factory=list)
+    # Set when the reply starts over after its commands (a code fence opened
+    # after them, or the first command again after prose): only the lines
+    # before that point run, the rest of the reply is kept in `cut`.
+    cut_why: str = ""
+    cut: list[str] = field(default_factory=list)
+    _first: str | None = None
+    _text_after: bool = False
     space: str = PIXELS
     elements: Any = None  # the element table shown to the model this turn
 
@@ -665,11 +672,23 @@ class LineParser:
 
     def _line(self, line: str) -> list[Parsed]:
         stripped = line.strip()
+        if self.cut_why:
+            if stripped:
+                self.cut.append(stripped)
+            return []
         if stripped.startswith("```"):
-            self.in_fence = not self.in_fence
             rest = stripped.lstrip("`").strip()
+            bare = not rest or re.fullmatch(r"[A-Za-z0-9_-]+", rest) and rest.lower() not in VERBS
+            if bare and not self.in_fence and self._first is not None:
+                # A fence opened after commands already went out: the model is
+                # writing its plan again ("Wait, no fences. Correcting:").
+                # Running the second copy would do everything twice.
+                self.cut_why = "a code fence after the commands"
+                self.cut.append(stripped)
+                return []
+            self.in_fence = not self.in_fence
             # ```text  -> language tag, ignore; ```click 1 2``` -> command
-            if not rest or re.fullmatch(r"[A-Za-z0-9_-]+", rest) and rest.lower() not in VERBS:
+            if bare:
                 return []
             line = rest
         if self.space == NORM1000:
@@ -682,6 +701,17 @@ class LineParser:
         if p is None:
             if stripped:
                 self.prose.append(stripped)
+                self._text_after = self._text_after or self._first is not None
+            return []
+        if isinstance(p, Rejected):
+            self._text_after = self._text_after or self._first is not None
+        elif self._first is None:
+            self._first = p.raw
+        elif self._text_after and p.raw == self._first:
+            # Prose (or a line that is not a command) after the commands, then
+            # the first command again: the same plan, written a second time.
+            self.cut_why = "the plan written a second time"
+            self.cut.append(stripped)
             return []
         self.count += 1
         return [p]

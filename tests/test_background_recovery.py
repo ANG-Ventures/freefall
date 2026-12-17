@@ -17,7 +17,13 @@ import asyncio
 
 import pytest
 
-from freefall.brain.prompt import BACKGROUND_HINT, LINUX_BACKGROUND_HINT, WINDOWS_BACKGROUND_HINT, system_prompt
+from freefall.brain.prompt import (
+    BACKGROUND_HINT,
+    EDIT_TEXT_HINT,
+    LINUX_BACKGROUND_HINT,
+    WINDOWS_BACKGROUND_HINT,
+    system_prompt,
+)
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
@@ -182,6 +188,53 @@ def test_windows_background_is_told_about_keys_and_a_refused_shortcut_is_feedbac
     assert "did not run (background_modifiers)" in seen[1][1]
     assert RECOVERY_HINTS["background_modifiers"] in seen[1][1]
     assert recoverable(refused, "drive") is None
+
+
+def test_every_background_hint_says_the_same_thing_about_changing_text():
+    # Linux and Windows are told one way to change a field's text (the client
+    # holds press ctrl+a and the next type #N replaces), and a calculator on
+    # Windows is driven by typed keys, which never bring it to the front.
+    assert "press ctrl+a, then type #N" in EDIT_TEXT_HINT
+    assert EDIT_TEXT_HINT in LINUX_BACKGROUND_HINT and EDIT_TEXT_HINT in WINDOWS_BACKGROUND_HINT
+    assert "backspace and type the rest again" not in WINDOWS_BACKGROUND_HINT
+    assert "calculator never press its buttons" in WINDOWS_BACKGROUND_HINT
+    assert 'press ctrl+a then type #N "the whole new text"' in RECOVERY_HINTS["background_modifiers"]
+
+
+def test_a_reply_that_starts_over_after_a_code_fence_runs_once(monkeypatch):
+    # Seen on Windows: the model wrote its plan, a code fence, "Wait, no code
+    # fences. Correcting:" and the same plan again. Both copies ran, the text
+    # was typed twice, and the task later ended on "the planner returned no
+    # text". Now only the first copy runs and the next turn is told why.
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    first_reply = [
+        "press right",
+        "press left",
+        "```",
+        "",
+        "Wait \u2014 I must not use code fences. Correcting output:",
+        "",
+        "press right",
+        "press left",
+    ]
+    planner(monkeypatch, [first_reply, ['done "ok"']], seen)
+
+    async def run():
+        async with client("background", platform="windows") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="move the caret right and back")
+            lines = []
+            while not any(line.startswith("done") for line in lines):
+                for c in (await until(ws, "computer.commands"))["cmds"]:
+                    lines.append(c["line"])
+                    await ack(ws, c)
+            await until(ws, "task.updated", state="done")
+            assert lines == ["press right", "press left", 'done "ok"']
+            assert not s.stopped
+
+    asyncio.run(run())
+    assert "a code fence after the commands" in seen[1][1]
 
 
 @pytest.mark.parametrize(
