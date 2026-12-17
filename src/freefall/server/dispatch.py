@@ -366,7 +366,8 @@ RECOVERY_HINTS = {
     "and ask the user to switch to Drive mode.",
     # Linux Background mode acts through accessibility only (no pointer, no keys).
     "elements_only": "on this computer Background mode acts only on the listed elements: use press #N to press, "
-    'type #N "text" to type into a field. Clicks, scrolls, key presses and type without #N are refused. If no '
+    'type #N "text" to type into a field, press ctrl+a then type #N "the whole new text" to replace its text. '
+    "Clicks, scrolls, other key presses and type without #N are refused. If no "
     "listed element does what you need, say so with say and ask the user to switch to Drive mode.",
     "element_no_action": "that element cannot be pressed from Background mode (it offers no press action). Use "
     "another listed element that leads to the same place, or say so with say and ask the user for Drive mode.",

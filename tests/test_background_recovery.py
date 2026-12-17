@@ -483,3 +483,30 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
     opened = [r for r in results if r.command.verb == "open"]
     assert len(opened) == 1 and opened[0].error is None
     assert opened[0].opened_app == ("Other" if mode == "drive" else None)
+
+
+def test_linux_background_is_told_how_to_replace_text_and_select_all_reaches_the_client(monkeypatch):
+    # Linux Background posts no key, so `type #N` can only add text. The client
+    # takes `press ctrl+a` then `type #N "..."` as "replace the field's text"
+    # (the shape macOS already uses with cmd+a); the planner is told so, and
+    # the brain sends the select-all line on unchanged.
+    as_brain_host(monkeypatch, "linux")
+    seen = []
+    planner(monkeypatch, [["press ctrl+a"], ['done "replaced"']], seen)
+
+    async def run():
+        async with client("background", platform="linux") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="change the word")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == "press ctrl+a"
+            await ack(ws, first)
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            assert last["line"] == 'done "replaced"'
+            await ack(ws, last)
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+    assert 'press ctrl+a, then type #N "the whole new text"' in LINUX_BACKGROUND_HINT
+    assert LINUX_BACKGROUND_HINT in seen[0][1]
+    assert "press ctrl+a then type #N" in RECOVERY_HINTS["elements_only"]

@@ -148,9 +148,10 @@ BACKGROUND_HINT = (
 # through the app's accessibility elements only, and refuses anything else.
 LINUX_BACKGROUND_HINT = (
     "Mode: background on Linux. You act only through the app's listed elements: press #N to press a button, "
-    'tab, checkbox or menu item, and type #N "text" to type into a field. Clicks, drags, scrolls, key presses '
-    "and type without #N are refused, so never use coordinates or keys here. If the element you need is not "
-    "listed, say so with say."
+    'tab, checkbox or menu item, and type #N "text" to type into a field (it adds to what is there). To change '
+    'text already in a field, write press ctrl+a, then type #N "the whole new text": together they replace it. '
+    "Other clicks, drags, scrolls, key presses and type without #N are refused, so never use coordinates or "
+    "other keys here. If the element you need is not listed, say so with say."
 )
 
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
