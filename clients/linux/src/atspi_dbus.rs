@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use zbus::blocking::Connection;
 use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Type, Value};
 
-use crate::atspi::{NodeInfo, ObjRef, Source};
+use crate::atspi::{self, NodeInfo, ObjRef, Source};
 
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
@@ -22,8 +22,6 @@ const COMPONENT: &str = "org.a11y.atspi.Component";
 const TEXT: &str = "org.a11y.atspi.Text";
 const EDITABLE: &str = "org.a11y.atspi.EditableText";
 const ACTION: &str = "org.a11y.atspi.Action";
-/// ATSPI_COORD_TYPE_SCREEN.
-const COORD_SCREEN: u32 = 0;
 /// A busy application must not stall the client.
 const CALL_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -33,6 +31,8 @@ fn e<E: std::fmt::Display>(err: E) -> String {
 
 pub struct DbusSource {
     conn: Connection,
+    /// Component.GetExtents coordinate type (`atspi::extents_coords`).
+    coords: u32,
 }
 
 impl DbusSource {
@@ -68,7 +68,15 @@ impl DbusSource {
             .method_timeout(CALL_TIMEOUT)
             .build()
             .map_err(e)?;
-        Ok(DbusSource { conn })
+        Ok(DbusSource {
+            conn,
+            coords: atspi::COORD_SCREEN,
+        })
+    }
+
+    /// Ask for window-relative extents (Wayland, see `atspi::extents_coords`).
+    pub fn set_coords(&mut self, coords: u32) {
+        self.coords = coords;
     }
 
     fn call<B, R>(&self, dest: &str, path: &str, iface: &str, method: &str, body: &B) -> Result<R, String>
@@ -135,7 +143,7 @@ impl Source for DbusSource {
         let (b, p) = (o.bus.as_str(), o.path.as_str());
         let interfaces: Vec<String> = self.call(b, p, ACCESSIBLE, "GetInterfaces", &())?;
         let extents = if interfaces.iter().any(|i| i == COMPONENT) {
-            self.call::<_, (i32, i32, i32, i32)>(b, p, COMPONENT, "GetExtents", &(COORD_SCREEN,))
+            self.call::<_, (i32, i32, i32, i32)>(b, p, COMPONENT, "GetExtents", &(self.coords,))
                 .ok()
                 .map(|(x, y, w, h)| [x, y, w, h])
         } else {
