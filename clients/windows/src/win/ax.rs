@@ -201,10 +201,21 @@ fn send(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<usize, String
 
 /// Appends `text`, as SetValue would: caret to the end, then each
 /// character (Return and Tab as key messages, as in background typing).
-fn type_into(h: HWND, text: &str) -> Result<(), String> {
+/// With `replace`, the whole text is selected first, so `text` types over
+/// it (an empty `text` clears the field), as SetValue(text) would.
+fn type_into(h: HWND, text: &str, replace: bool) -> Result<(), String> {
     const EM_SETSEL: u32 = 0x00B1;
-    let end = send(h, WM_GETTEXTLENGTH, 0, 0)?;
-    send(h, EM_SETSEL, end, end as isize)?;
+    const WM_CLEAR: u32 = 0x0303;
+    if replace {
+        send(h, EM_SETSEL, 0, -1)?;
+        if text.is_empty() {
+            send(h, WM_CLEAR, 0, 0)?;
+            return Ok(());
+        }
+    } else {
+        let end = send(h, WM_GETTEXTLENGTH, 0, 0)?;
+        send(h, EM_SETSEL, end, end as isize)?;
+    }
     for m in background::messages(&[PlannedEvent::Unicode { text: text.into() }])? {
         match m {
             Msg::Char { unit } => send(h, background::WM_CHAR, unit as usize, 1)?,
@@ -262,7 +273,7 @@ impl Accessibility for WinAx {
         e.patterns = Self::patterns(&live);
         // The current text, to append to (never read for a password field:
         // plan_act refuses those before anything is read or written).
-        let current = if matches!(action, AxAction::Insert(_)) && !e.is_password {
+        let current = if matches!(action, AxAction::Insert(_) | AxAction::Replace(_)) && !e.is_password {
             // SAFETY: ValuePattern on a live, non-password element of the target.
             unsafe {
                 let p = live
@@ -283,11 +294,14 @@ impl Accessibility for WinAx {
         // own window as messages, which leave the foreground alone; SetValue
         // would bring the app to the front (#747).
         if self.background
-            && let (UiaAct::SetValue(_), AxAction::Insert(text)) = (&act, action)
+            && let UiaAct::SetValue(_) = &act
             && let Some(h) = edit_window(&live, target)
         {
-            type_into(h, text)?;
-            return Ok("ax-insert");
+            return match action {
+                AxAction::Insert(text) => type_into(h, text, false).map(|()| "ax-insert"),
+                AxAction::Replace(text) => type_into(h, text, true).map(|()| "ax-value"),
+                _ => Err("bad_command: element takes no text".into()),
+            };
         }
         // SAFETY: pattern calls on a live element of the bound target.
         unsafe {
