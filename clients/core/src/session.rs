@@ -83,6 +83,17 @@ fn refusal_hint(events: &[plan::PlannedEvent]) -> Option<&'static str> {
     }
 }
 
+/// `press ctrl+a` (also `control+a`, in either order).
+fn is_select_all(line: &Line) -> bool {
+    match line {
+        Line::Press { keys } if keys.len() == 2 => {
+            let ctrl = |k: &str| k == "ctrl" || k == "control";
+            (ctrl(&keys[0]) && keys[1] == "a") || (keys[0] == "a" && ctrl(&keys[1]))
+        }
+        _ => false,
+    }
+}
+
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
     t: T,
@@ -104,6 +115,9 @@ pub struct Client<T: Transport> {
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
+    /// Linux Background: `press ctrl+a` came last, so the next `type #N`
+    /// replaces the field's text instead of adding to it.
+    select_all: bool,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -138,6 +152,7 @@ impl<T: Transport> Client<T> {
             wake: None,
             finished: Vec::new(),
             stopped: false,
+            select_all: false,
             monitor: None,
             log: Vec::new(),
             said: Vec::new(),
@@ -457,8 +472,16 @@ impl<T: Transport> Client<T> {
         }
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
+        // A select-all holds for the very next input line only.
+        let select_all = std::mem::take(&mut self.select_all);
+        if self.elements_only() && is_select_all(&line) {
+            // No key reaches the app here: remember it, and let the next
+            // `type #N` set the field's whole text through accessibility.
+            self.select_all = true;
+            return Ok(json!({ "via": "ax-select-all" }));
+        }
         if line.is_element() {
-            return self.run_element(c, &line);
+            return self.run_element(c, &line, select_all);
         }
         if matches!(&line, Line::Release { key } if key == "all") {
             if self.cfg.mode == Mode::DryRun {
@@ -572,7 +595,12 @@ impl<T: Transport> Client<T> {
         Err("bad_command: this client cannot open apps or folders yet".into())
     }
 
-    fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
+    /// Linux Background mode acts on elements only: the client posts no key.
+    fn elements_only(&self) -> bool {
+        self.cfg.mode == Mode::Background && self.cfg.platform.as_deref() == Some("linux")
+    }
+
+    fn run_element(&mut self, c: &WireCommand, line: &Line, select_all: bool) -> Result<Value, String> {
         let target = self.binding().ok_or("no_target_app")?;
         let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
         let n = match line {
@@ -610,6 +638,7 @@ impl<T: Transport> Client<T> {
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,
+            Line::TypeElement { text, .. } if select_all => AxAction::Replace(text.clone()),
             Line::TypeElement { text, .. } => AxAction::Insert(text.clone()),
             _ => unreachable!(),
         };
@@ -636,6 +665,7 @@ impl<T: Transport> Client<T> {
                 AxAction::Press => "press",
                 AxAction::Focus => "focus",
                 AxAction::Insert(_) => "insert",
+                AxAction::Replace(_) => "replace",
             };
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
