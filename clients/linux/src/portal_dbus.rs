@@ -557,7 +557,7 @@ fn install_desktop_file(app_id: &str) -> Result<bool, String> {
     else {
         return Ok(false);
     };
-    let entry = monitor::desktop_entry(&exe.to_string_lossy());
+    let entry = monitor::desktop_entry(&exe.to_string_lossy())?;
     let existing = std::fs::read_to_string(&path).ok();
     if !monitor::should_write_desktop_file(existing.as_deref(), &entry) {
         return Ok(false);
