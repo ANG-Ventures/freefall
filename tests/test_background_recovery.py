@@ -597,3 +597,88 @@ def test_linux_background_is_told_how_to_replace_text_and_select_all_reaches_the
     assert 'press ctrl+a, then type #N "the whole new text"' in LINUX_BACKGROUND_HINT
     assert LINUX_BACKGROUND_HINT in seen[0][1]
     assert "press ctrl+a then type #N" in RECOVERY_HINTS["elements_only"]
+
+
+# The released v0.3.0 clients (the Windows MSI, the Linux AppImage) send these
+# Background refusals as bad_command, before they had their own codes. A newer
+# brain with an older client treats them as the same refusal; any other
+# bad_command still stops.
+RELEASED_REFUSALS = [
+    (
+        "windows",
+        "press ctrl+l",
+        "bad_command: shortcuts with modifiers need drive mode on Windows",
+        "background_modifiers",
+    ),
+    (
+        "linux",
+        "click 10 10",
+        "bad_command: background mode on Linux acts on elements only (press #N, type #N, focus #N); pointer and keys "
+        "need drive mode",
+        "elements_only",
+    ),
+    ("linux", "click 20 20", "bad_command: the element has no action", "element_no_action"),
+    (
+        "linux",
+        "click 20 20",
+        "bad_command: the element has no press action (click, press, activate, toggle, jump or open)",
+        "element_no_action",
+    ),
+]
+
+
+@pytest.mark.parametrize(("platform", "line", "released", "code"), RELEASED_REFUSALS)
+def test_a_released_clients_bad_command_refusal_is_feedback_too(monkeypatch, platform, line, released, code):
+    as_brain_host(monkeypatch, platform)
+    seen = []
+    planner(monkeypatch, [[line, 'type "queued"'], ["press home"], ['done "ok"']], seen)
+
+    async def run():
+        async with client("background", platform=platform) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="change the text")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == line
+            await refuse(ws, first, released)
+            second = (await until(ws, "computer.commands"))["cmds"][0]
+            assert second["line"] == "press home"  # the queued type never went out
+            await ack(ws, second)
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await until(ws, "task.updated", state="done")
+            assert not s.stopped
+
+    asyncio.run(run())
+    assert f"{line} did not run ({code}): {RECOVERY_HINTS[code]}" in seen[1][1]
+    # Only in Background, and only from the OS that sends it.
+    assert recoverable(released, "background", platform) == RECOVERY_HINTS[code]
+    assert recoverable(released, "drive", platform) is None
+    assert recoverable(released, "dry-run", platform) is None
+    other = "linux" if platform == "windows" else "windows"
+    assert recoverable(released, "background", other) is None
+
+
+@pytest.mark.parametrize(
+    ("platform", "error"),
+    [
+        ("windows", "bad_command: no point for the click"),
+        ("windows", "bad_command: element has no press action"),
+        ("linux", "bad_command: the action was refused"),
+        ("linux", "bad_command: shortcuts with modifiers need drive mode on Windows"),
+    ],
+)
+def test_any_other_bad_command_still_stops_the_task(monkeypatch, platform, error):
+    as_brain_host(monkeypatch, platform)
+    seen = []
+    planner(monkeypatch, [["press ctrl+l"], ['done "x"']], seen)
+
+    async def run():
+        async with client("background", platform=platform) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="change the text")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await refuse(ws, c, error)
+            await until(ws, "task.updated", state="stopped")
+
+    asyncio.run(run())
+    assert len(seen) == 1
+    assert recoverable(error, "background", platform) is None

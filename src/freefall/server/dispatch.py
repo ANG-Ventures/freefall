@@ -388,11 +388,36 @@ def _cmd_serial(cmd_id) -> int:
     return 0
 
 
-def recoverable(error, mode):
-    """The planner hint for a client refusal it may recover from, else None."""
+# The released v0.3.0 Windows and Linux clients send these Background
+# refusals as bad_command, before they had their own codes: the same refusal,
+# nothing posted. Matched by OS and message prefix; any other bad_command stops.
+RELEASED_REFUSALS = {
+    "windows": {"bad_command: shortcuts with modifiers need drive mode on Windows": "background_modifiers"},
+    "linux": {
+        "bad_command: background mode on Linux acts on elements only": "elements_only",
+        "bad_command: the element has no action": "element_no_action",
+        "bad_command: the element has no press action": "element_no_action",
+    },
+}
+
+
+def refusal_code(error, mode, platform=None):
+    """The code of a client refusal: the part before the colon, or the code a
+    released client's Background bad_command refusal has now."""
+    if mode == "background" and error.startswith("bad_command:"):
+        for prefix, code in RELEASED_REFUSALS.get(platform, {}).items():
+            if error.startswith(prefix):
+                return code
+    return error.split(":")[0].strip()
+
+
+def recoverable(error, mode, platform=None):
+    """The planner hint for a client refusal it may recover from, else None.
+    `platform`: the client's OS (resolve_platform), for a released client's
+    refusal text."""
     if not isinstance(error, str) or mode not in ("background", "dry-run"):
         return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    return RECOVERY_HINTS.get(refusal_code(error, mode, platform))
 
 
 def client_to_session(at, frame):
@@ -557,11 +582,13 @@ class SessionBrain(Brain):
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
-            elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
+            elif (hint := recoverable(error, s.mode, platform := resolve_platform(s.platform))) and (
+                self._recoveries < MAX_RECOVERIES
+            ):
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
-                self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
+                self.feedback.append(f"{cmd.raw} did not run ({refusal_code(error, s.mode, platform)}): {hint}")
             else:
                 self.killswitch.trigger("command failed or denied")
         elif cmd.verb == "note":
