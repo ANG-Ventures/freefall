@@ -572,6 +572,18 @@ RECOVERY_HINTS = {
     "or say so with say.",
     "background_drag": "the mouse button cannot be held down in Background mode on Windows, so nothing was drawn, "
     "selected or moved. Use the listed elements, menus or single keys instead, or say so with say.",
+    # Linux Background mode acts through accessibility only (no pointer, no keys).
+    "elements_only": "on this computer Background mode acts only on the listed elements: use press #N to press, "
+    'type #N "text" to type into a field, press ctrl+a then type #N "the whole new text" to replace its text. '
+    "Clicks, scrolls, other key presses and type without #N are refused. If no "
+    "listed element does what you need, say so with say and ask the user to switch to Drive mode.",
+    "element_no_action": "that element cannot be pressed from Background mode (it offers no press action). Use "
+    "another listed element that leads to the same place, or say so with say and ask the user for Drive mode.",
+    # Windows Background mode posts messages, which carry no modifier state.
+    "background_modifiers": "shortcuts with ctrl, alt, shift or win cannot be sent in Background mode on "
+    'Windows. To replace a field\'s text, press ctrl+a then type #N "the whole new text". Otherwise use single '
+    "keys (arrows to move, backspace or delete to remove, then type) or the listed elements; if only a shortcut "
+    "will do, say so with say and ask the user to switch to Drive mode.",
 }
 # The Windows client says these as bad_command, before it sends anything.
 WINDOWS_REFUSALS = {
@@ -755,11 +767,36 @@ def not_installed(name: str, guess: str | None = None) -> str:
     return f"No app named “{shown}” is on this Mac. Freefall does not search the web or download apps for it."
 
 
-def recoverable(error, mode):
-    """The planner hint for a client refusal it may recover from, else None."""
+# The released v0.3.0 Windows and Linux clients send these Background
+# refusals as bad_command, before they had their own codes: the same refusal,
+# nothing posted. Matched by OS and message prefix; any other bad_command stops.
+RELEASED_REFUSALS = {
+    "windows": {"bad_command: shortcuts with modifiers need drive mode on Windows": "background_modifiers"},
+    "linux": {
+        "bad_command: background mode on Linux acts on elements only": "elements_only",
+        "bad_command: the element has no action": "element_no_action",
+        "bad_command: the element has no press action": "element_no_action",
+    },
+}
+
+
+def refusal_code(error, mode, platform=None):
+    """error_code, or the code a released client's Background bad_command
+    refusal has now."""
+    if mode == "background" and isinstance(error, str) and error.startswith("bad_command:"):
+        for prefix, code in RELEASED_REFUSALS.get(platform, {}).items():
+            if error.startswith(prefix):
+                return code
+    return error_code(error)
+
+
+def recoverable(error, mode, platform=None):
+    """The planner hint for a client refusal it may recover from, else None.
+    `platform`: the client's OS (resolve_platform), for a released client's
+    refusal text."""
     if not isinstance(error, str) or mode not in ("background", "dry-run", "drive"):
         return None
-    code = error_code(error)
+    code = refusal_code(error, mode, platform)
     if mode == "drive":
         return DRIVE_HINTS.get(code) if code in DRIVE_RECOVERABLE else None
     return RECOVERY_HINTS.get(code)
@@ -811,7 +848,7 @@ def posted_nothing(error, cmd, session):
     row, beside a blinking caret, must not end the task as refused."""
     if error == "off_target_window" and in_parts(cmd):
         return False
-    return held_back(error, session, None) or bool(covered(error, cmd, session) or recoverable(error, session.mode))
+    return held_back(error, session, None) or bool(covered(error, cmd, session) or recoverable(error, session.mode, resolve_platform(session.platform)))
 
 
 def client_to_session(at, frame):
@@ -1409,11 +1446,13 @@ class SessionBrain(Brain):
                     f"Drive for this task ended before it was done. Left undone: {drive_step(cmd)} and the rest "
                     "of the task."
                 )
-            elif (hint := recoverable(error, task_mode(self))) and self._count_refusal() < MAX_RECOVERIES:
+            elif (
+                hint := recoverable(error, task_mode(self), platform := resolve_platform(s.platform))
+            ) and self._count_refusal() < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
-                self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
+                self.feedback.append(f"{cmd.raw} did not run ({refusal_code(error, s.mode, platform)}): {hint}")
             elif self._repeat_blocked and (why or hint):
                 # The repeat guard already skipped a line of this turn, a third
                 # copy of the last two: the turn ends as stuck with its reason.
