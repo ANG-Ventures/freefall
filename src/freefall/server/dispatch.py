@@ -13,7 +13,8 @@ from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
-from ..brain.loop import NO_ACKNOWLEDGEMENT, STOPPED_BEFORE_SEND, Brain
+from ..brain.loop import NO_ACKNOWLEDGEMENT, STOPPED_BEFORE_SEND, Brain, select_all
+from ..brain.prompt import NO_REPLACE_HINTS
 from ..clock import ActionTiming
 from ..commands import (
     COORD_VERBS,
@@ -455,6 +456,18 @@ RECOVERY_HINTS = {
     "keys (arrows to move, backspace or delete to remove, then type) or the listed elements; if only a shortcut "
     "will do, say so with say and ask the user to switch to Drive mode.",
 }
+# The same hints for a client that refused press ctrl+a: it cannot replace a
+# field's text, so the replace recipe is never offered to it again.
+NO_REPLACE_RECOVERY_HINTS = {
+    "elements_only": "on this computer Background mode acts only on the listed elements: use press #N to press, "
+    'type #N "text" to type into a field (it adds to the text there; this client cannot replace it). Clicks, '
+    "scrolls, key presses and type without #N are refused. If no listed element does what you need, say so "
+    "with say and ask the user to switch to Drive mode.",
+    "background_modifiers": "shortcuts with ctrl, alt, shift or win cannot be sent in Background mode on "
+    "Windows, and this client cannot replace a field's text there. Use single keys (arrows to move, backspace "
+    "or delete to remove, then type) or the listed elements; if only a shortcut will do, say so with say and "
+    "ask the user to switch to Drive mode.",
+}
 # The Windows client says these as bad_command, before it sends anything.
 WINDOWS_REFUSALS = {
     "bad_command: element has no press action": "element_no_press",
@@ -493,7 +506,9 @@ def refusal_code(error, mode, platform=None):
         for prefix, code in RELEASED_REFUSALS.get(platform, {}).items():
             if error.startswith(prefix):
                 return code
-    return next((code for text, code in WINDOWS_REFUSALS.items() if error.startswith(text)), error.split(":")[0].strip())
+    return next(
+        (code for text, code in WINDOWS_REFUSALS.items() if error.startswith(text)), error.split(":")[0].strip()
+    )
 
 
 def recoverable(error, mode, platform=None):
@@ -551,7 +566,9 @@ def posted_nothing(error, cmd, session):
     row, beside a blinking caret, must not end the task as refused."""
     if error == "off_target_window" and in_parts(cmd):
         return False
-    return held_back(error, session, None) or bool(covered(error, cmd, session) or recoverable(error, session.mode, resolve_platform(session.platform)))
+    return held_back(error, session, None) or bool(
+        covered(error, cmd, session) or recoverable(error, session.mode, resolve_platform(session.platform))
+    )
 
 
 def client_to_session(at, frame):
@@ -781,11 +798,21 @@ class SessionBrain(Brain):
                 seen = s.ring.newest()
                 if in_parts(cmd) and not await s.ring.wait_for(lambda f: f.seq > seen.seq, 5):
                     self.killswitch.trigger("no fresh frame")
-            elif (hint := recoverable(error, s.mode, platform := resolve_platform(s.platform))) and self._count_refusal() < MAX_RECOVERIES:
+            elif (
+                hint := recoverable(error, s.mode, platform := resolve_platform(s.platform))
+            ) and self._count_refusal() < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
-                self.feedback.append(f"{cmd.raw} did not run ({refusal_code(error, s.mode, platform)}): {hint}")
+                code = refusal_code(error, s.mode, platform)
+                if select_all(cmd) and code in NO_REPLACE_RECOVERY_HINTS:
+                    # A client of an earlier release: no replace, for the
+                    # rest of the session (this task's hint and later ones).
+                    s.replaces_text = False
+                    self.hints[:] = [NO_REPLACE_HINTS.get(h, h) for h in self.hints]
+                if not getattr(s, "replaces_text", True):
+                    hint = NO_REPLACE_RECOVERY_HINTS.get(code, hint)
+                self.feedback.append(f"{cmd.raw} did not run ({code}): {hint}")
             elif self._repeat_blocked and (why or hint):
                 # The repeat guard already skipped a line of this turn, a third
                 # copy of the last two: the turn ends as stuck with its reason.
