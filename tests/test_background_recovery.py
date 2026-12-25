@@ -18,14 +18,8 @@ import json
 
 import pytest
 
-from freefall.brain.prompt import (
-    BACKGROUND_HINT,
-    EDIT_TEXT_HINT,
-    LINUX_BACKGROUND_HINT,
-    NO_REPLACE_HINT,
-    WINDOWS_BACKGROUND_HINT,
-    system_prompt,
-)
+from freefall.brain import prompt
+from freefall.brain.prompt import BACKGROUND_HINT, system_prompt
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
@@ -149,7 +143,7 @@ def test_linux_background_is_told_it_is_element_only_and_a_refused_click_is_feed
             assert not s.stopped
 
     asyncio.run(run())
-    assert LINUX_BACKGROUND_HINT in seen[0][1] and BACKGROUND_HINT not in seen[0][1]
+    assert prompt.LINUX_BACKGROUND_HINT in seen[0][1] and BACKGROUND_HINT not in seen[0][1]
     assert "click 10 10 did not run (elements_only)" in seen[1][1]
     assert RECOVERY_HINTS["elements_only"] in seen[1][1]
     assert "click 20 20 did not run (element_no_action)" in seen[2][1]
@@ -185,8 +179,8 @@ def test_windows_background_is_told_about_keys_and_a_refused_shortcut_is_feedbac
             assert not s.stopped
 
     asyncio.run(run())
-    assert WINDOWS_BACKGROUND_HINT in seen[0][1]
-    assert BACKGROUND_HINT not in seen[0][1] and LINUX_BACKGROUND_HINT not in seen[0][1]
+    assert prompt.WINDOWS_BACKGROUND_HINT in seen[0][1]
+    assert BACKGROUND_HINT not in seen[0][1] and prompt.LINUX_BACKGROUND_HINT not in seen[0][1]
     assert "did not run (background_modifiers)" in seen[1][1]
     assert RECOVERY_HINTS["background_modifiers"] in seen[1][1]
     assert recoverable(refused, "drive") is None
@@ -196,10 +190,13 @@ def test_every_background_hint_says_the_same_thing_about_changing_text():
     # Linux and Windows are told one way to change a field's text (the client
     # holds press ctrl+a and the next type #N replaces), and a calculator on
     # Windows is driven by typed keys, which never bring it to the front.
-    assert "press ctrl+a, then type #N" in EDIT_TEXT_HINT
-    assert EDIT_TEXT_HINT in LINUX_BACKGROUND_HINT and EDIT_TEXT_HINT in WINDOWS_BACKGROUND_HINT
-    assert "backspace and type the rest again" not in WINDOWS_BACKGROUND_HINT
-    assert "calculator never press its buttons" in WINDOWS_BACKGROUND_HINT
+    assert "press ctrl+a, then type #N" in prompt.EDIT_TEXT_HINT
+    assert (
+        prompt.EDIT_TEXT_HINT in prompt.LINUX_BACKGROUND_HINT
+        and prompt.EDIT_TEXT_HINT in prompt.WINDOWS_BACKGROUND_HINT
+    )
+    assert "backspace and type the rest again" not in prompt.WINDOWS_BACKGROUND_HINT
+    assert "calculator never press its buttons" in prompt.WINDOWS_BACKGROUND_HINT
     assert 'press ctrl+a then type #N "the whole new text"' in RECOVERY_HINTS["background_modifiers"]
 
 
@@ -560,8 +557,8 @@ def test_linux_background_is_told_how_to_replace_text_and_select_all_reaches_the
             await until(ws, "task.updated", state="done")
 
     asyncio.run(run())
-    assert 'press ctrl+a, then type #N "the whole new text"' in LINUX_BACKGROUND_HINT
-    assert LINUX_BACKGROUND_HINT in seen[0][1]
+    assert 'press ctrl+a, then type #N "the whole new text"' in prompt.LINUX_BACKGROUND_HINT
+    assert prompt.LINUX_BACKGROUND_HINT in seen[0][1]
     assert "press ctrl+a then type #N" in RECOVERY_HINTS["elements_only"]
 
 
@@ -728,14 +725,14 @@ def test_after_a_refused_select_all_the_planner_is_not_told_the_replace_recipe(m
             return s.brain(planning=True).hints  # the next task in this session
 
     later = asyncio.run(run())
-    assert NO_REPLACE_HINT in " ".join(later) and EDIT_TEXT_HINT not in " ".join(later)
-    assert EDIT_TEXT_HINT in seen[0][1]  # turn 1: nothing is known about the client yet
+    assert prompt.NO_REPLACE_HINT in " ".join(later) and prompt.EDIT_TEXT_HINT not in " ".join(later)
+    assert prompt.EDIT_TEXT_HINT in seen[0][1]  # turn 1: nothing is known about the client yet
     for _, context in seen[1:]:
         # The refused line itself is echoed back; the recipe is not.
-        assert EDIT_TEXT_HINT not in context, context
+        assert prompt.EDIT_TEXT_HINT not in context, context
         for recipe in ("press ctrl+a, then type #N", "press ctrl+a then type #N", "except press ctrl+a"):
             assert recipe not in context, context
-        assert NO_REPLACE_HINT in context
+        assert prompt.NO_REPLACE_HINT in context
     assert "did not run" in seen[1][1] and "Drive mode" in seen[1][1]
 
 
@@ -756,7 +753,7 @@ def test_a_client_that_holds_select_all_still_replaces(monkeypatch, platform):
 
     sent, writes = asyncio.run(run())
     assert sent == [*PAIR, 'done "replaced"']
-    assert all(EDIT_TEXT_HINT in context for _, context in seen)
+    assert all(prompt.EDIT_TEXT_HINT in context for _, context in seen)
 
 
 @pytest.mark.parametrize("platform", ["windows", "linux"])
