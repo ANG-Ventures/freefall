@@ -56,7 +56,9 @@ Replacing a field's text in Background mode (`press ctrl+a`, then
 select-all (it answers `observed.via: ax-select-all`), this release or later.
 The v0.3.0 clients refuse `press ctrl+a` there; after that refusal the brain
 stops offering the replace for the session and never sends the `type #N` after
-a select-all that did not run, since it would add to the field's text.
+a select-all that did not run, since it would add to the field's text. A held
+select-all is for the next line of the same task only: it is dropped when that
+line is denied or skipped, and when the task ends or is stopped.
 
 Background mode needs a working stop monitor: without one (no XInput2, or a
 stop shortcut the compositor did not bind) only dry-run and guide run.

@@ -495,7 +495,8 @@ pub struct SafetyEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_seq: Option<u32>,
     /// Only on a second `computer.safety.finished` for a line that sent a
-    /// target but was not sent after all: the overlay goes back.
+    /// target but was not sent after all (the overlay goes back), or that
+    /// came after a held select-all (the client drops it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdrawn: Option<bool>,
 }

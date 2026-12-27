@@ -415,6 +415,8 @@ pub enum BrainEvent {
     Error(ErrorEvent),
     AxQuery(AxQuery),
     TaskUpdated(TaskUpdated),
+    /// `computer.safety.finished` with `withdrawn`: a line will not come.
+    Withdrawn,
     Other(String),
 }
 
@@ -443,6 +445,7 @@ impl BrainEvent {
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),
+            ev::SAFETY_FINISHED if env.data["withdrawn"] == true => BrainEvent::Withdrawn,
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })
@@ -500,6 +503,15 @@ mod tests {
         assert_eq!(
             BrainEvent::parse(r#"{"type":"clock.report","data":{"cmd_id":"c"}}"#).unwrap(),
             BrainEvent::Other("clock.report".into())
+        );
+        let finished = |data: &str| format!(r#"{{"type":"computer.safety.finished","data":{data}}}"#);
+        assert_eq!(
+            BrainEvent::parse(&finished(r#"{"cmd_id":"c","withdrawn":true}"#)).unwrap(),
+            BrainEvent::Withdrawn
+        );
+        assert_eq!(
+            BrainEvent::parse(&finished(r#"{"cmd_id":"c","outcome":"allow"}"#)).unwrap(),
+            BrainEvent::Other("computer.safety.finished".into())
         );
     }
 }
