@@ -247,8 +247,10 @@ fn type_into(h: HWND, text: &str, replace: bool) -> Result<(), String> {
     };
     let before = text_of(h);
     send_text(checked)?;
-    // Typed over the same text, an unchanged field is what delivery leaves.
-    if before.is_some() && !(replace && before.as_deref() == Some(checked)) {
+    if before
+        .as_deref()
+        .is_some_and(|b| !(replace && background::same_when_typed_over(b, checked)))
+    {
         let end = std::time::Instant::now() + std::time::Duration::from_millis(1300);
         while text_of(h) == before {
             if std::time::Instant::now() >= end {

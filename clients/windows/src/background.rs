@@ -178,6 +178,15 @@ pub fn split_for_readback(text: &str) -> Option<(&str, &str)> {
     Some(text.split_at(end))
 }
 
+/// Whether typing `typed` over the whole text `before` can leave the field as
+/// it was, so that an unchanged field says nothing. Control characters do not
+/// count: a control has its own line ends ("\n" is read back as "\r\n"), and a
+/// single-line field drops them.
+pub fn same_when_typed_over(before: &str, typed: &str) -> bool {
+    let plain = |c: &char| !c.is_control();
+    before.chars().filter(plain).eq(typed.chars().filter(plain))
+}
+
 /// lParam of a WM_KEYDOWN or WM_KEYUP: repeat count 1, the scan code, and
 /// for key up the previous-state and transition bits.
 pub fn key_lparam(msg: u32, scan: u32, extended: bool) -> isize {
@@ -349,6 +358,22 @@ mod tests {
         // Nothing to look for.
         assert_eq!(split_for_readback(""), None);
         assert_eq!(split_for_readback("\n\t"), None);
+    }
+
+    #[test]
+    fn the_same_text_typed_over_a_field_may_leave_it_unchanged() {
+        for (before, typed) in [
+            ("same", "same"),
+            ("\r\nafter", "\nafter"),
+            ("\rafter", "\r\nafter"),
+            ("one line", "\none line"),
+        ] {
+            assert!(same_when_typed_over(before, typed), "{before:?} {typed:?}");
+        }
+        // Here the first plain characters alone must change the field.
+        for (before, typed) in [("one\r\ntwo", "one"), ("", "new"), ("old", "new")] {
+            assert!(!same_when_typed_over(before, typed), "{before:?} {typed:?}");
+        }
     }
 
     #[test]

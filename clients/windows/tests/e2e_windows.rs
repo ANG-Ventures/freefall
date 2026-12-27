@@ -108,7 +108,12 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_with(&[])
+}
+
+fn fixture_with(args: &[&str]) -> Fixture {
     let mut child = Command::new(env!("CARGO_BIN_EXE_freefall-fixture"))
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -307,6 +312,250 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     );
     assert!(reads.borrow().iter().all(|r| *r == target));
     assert!(frames.borrow().iter().all(|(o, _, _)| *o == Some(target)));
+}
+
+fn in_front() -> isize {
+    // SAFETY: a plain query.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize
+}
+
+/// Brings a window of our own fixture to the front.
+fn bring_to_front(hwnd: isize) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_MENU,
+    };
+    // Windows lets the process that sent the last input set the foreground.
+    let alt = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_MENU,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: freefall_windows::keys::EXTRA_INFO,
+            },
+        },
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while in_front() != hwnd {
+        assert!(Instant::now() < deadline, "the second window never came to the front");
+        // SAFETY: two initialized keyboard records; a window of our own fixture.
+        unsafe {
+            SendInput(
+                &[alt(KEYBD_EVENT_FLAGS(0)), alt(KEYEVENTF_KEYUP)],
+                size_of::<INPUT>() as i32,
+            );
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(win::probe::hwnd(hwnd));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// The app may come to the front a moment after it was typed into: watch for a while.
+fn stays_in_front(hwnd: isize, via: &str) {
+    let watch = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < watch {
+        assert_eq!(
+            in_front(),
+            hwnd,
+            "typing into the background app ({via}) took the foreground"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The fixture's own window: its handle and `[left, top, right, bottom]`.
+fn fixture_window(target: TargetBinding) -> (isize, [i32; 4]) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some((hwnd, w)) = win::probe::windows()
+            .into_iter()
+            .find(|(_, w)| w.owner == target && w.on_screen)
+        {
+            let [x, y, width, height] = w.rect.map(|v| v as i32);
+            return (hwnd, [x, y, x + width, y + height]);
+        }
+        assert!(Instant::now() < deadline, "the fixture has no window");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The fields of `freefall-fixture --fields`, top to bottom (bin/fixture.rs).
+#[derive(Clone, Copy)]
+enum Field {
+    Edit,
+    RichEdit,
+    Deaf,
+    Late,
+    Submits,
+}
+
+/// `type #N` in Background mode into the fields of one fixture, while another
+/// is in front.
+struct Typist {
+    _front: Fixture,
+    front: isize,
+    _fx: Fixture,
+    fields: Vec<windows::Win32::Foundation::HWND>,
+    target: TargetBinding,
+    b: freefall_client_core::backend::Backends,
+}
+
+impl Typist {
+    fn new() -> Typist {
+        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+        win::init().unwrap();
+        let bind = |fx: &Fixture| TargetBinding {
+            pid: fx.pid,
+            start_time: win::probe::start_time(fx.pid).unwrap(),
+        };
+        let fx = fixture_with(&["--fields"]);
+        let target = bind(&fx);
+        let (window, _) = fixture_window(target);
+        let other = fixture();
+        let (front, _) = fixture_window(bind(&other));
+        bring_to_front(front);
+        Typist {
+            _front: other,
+            front,
+            _fx: fx,
+            // SAFETY: looks up the fixture's fields (control ids from 1).
+            fields: (1..=5)
+                .map(|id| unsafe { GetDlgItem(Some(win::probe::hwnd(window)), id) }.unwrap())
+                .collect(),
+            target,
+            b: win::backends(Some(target), true).unwrap(),
+        }
+    }
+
+    /// What the control itself holds, line ends as "\n".
+    fn read(&self, field: Field) -> String {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_GETTEXT};
+        let mut buf = [0u16; 512];
+        // SAFETY: Windows carries WM_GETTEXT's buffer between processes; its
+        // size is passed.
+        let n = unsafe {
+            SendMessageW(
+                self.fields[field as usize],
+                WM_GETTEXT,
+                Some(WPARAM(buf.len())),
+                Some(LPARAM(buf.as_mut_ptr() as isize)),
+            )
+        };
+        String::from_utf16_lossy(&buf[..n.0 as usize])
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+    }
+
+    fn type_text(&mut self, field: Field, text: &str) -> Result<&'static str, String> {
+        self.act(field, AxAction::Insert(text.into()))
+    }
+
+    /// Acts by element number, and checks that the window in front stays there.
+    fn act(&mut self, field: Field, action: AxAction) -> Result<&'static str, String> {
+        let mut r = windows::Win32::Foundation::RECT::default();
+        // SAFETY: a plain rect read on the fixture's field.
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(self.fields[field as usize], &mut r) }.unwrap();
+        let region = self.b.capture.display_bounds(1).unwrap();
+        let frame = [region[2] as u32, region[3] as u32];
+        let tree = self.b.ax.tree(self.target, region, frame).unwrap();
+        let (table, _) = privacy::element_table(&tree, self.target, frame);
+        let element = table
+            .iter()
+            .find(|e| matches!(e.role.as_str(), "field" | "document") && e.x == r.left as i64 && e.y == r.top as i64)
+            .unwrap_or_else(|| panic!("no field at {},{} in {table:?}", r.left, r.top));
+        let typed = self.b.ax.act(self.target, element, &action);
+        stays_in_front(self.front, typed.as_deref().unwrap_or("failed"));
+        typed
+    }
+}
+
+/// Review of #1668: a sent WM_KEYDOWN makes no character, so a classic Edit
+/// dropped the line break and the tab, and RichEdit the tab.
+#[test]
+fn two_lines_and_a_tab_typed_by_element_are_both_read_back() {
+    if !enabled() {
+        return;
+    }
+    let mut t = Typist::new();
+    for (field, name) in [(Field::Edit, "Edit"), (Field::RichEdit, "RichEdit")] {
+        assert_eq!(
+            t.type_text(field, "first line\nsecond\tline"),
+            Ok("ax-insert"),
+            "{name}"
+        );
+        assert_eq!(t.read(field), "first line\nsecond\tline", "{name}");
+        // Again: after what is there, a CRLF is one line break.
+        assert_eq!(t.type_text(field, "\r\nthird"), Ok("ax-insert"), "{name}");
+        assert_eq!(t.read(field), "first line\nsecond\tline\nthird", "{name}");
+    }
+}
+
+/// Review of #1668: a control that ignores WM_CHAR must not report success,
+/// and only such a control may fail.
+#[test]
+fn typing_by_element_fails_only_when_the_field_did_not_change() {
+    if !enabled() {
+        return;
+    }
+    let mut t = Typist::new();
+    // Also when it already holds the very text that was typed.
+    for text in ["never\nnor this", "kept"] {
+        let err = t.type_text(Field::Deaf, text).unwrap_err();
+        assert!(err.starts_with("type_not_delivered: "), "{err}");
+        assert!(
+            !err.contains("never") && !err.contains("kept"),
+            "error must not leak text: {err}"
+        );
+        assert_eq!(t.read(Field::Deaf), "kept");
+    }
+    // Nothing to type is not a failure.
+    assert_eq!(t.type_text(Field::Deaf, ""), Ok("ax-insert"));
+
+    // Text that shows up late did arrive.
+    assert_eq!(t.type_text(Field::Late, "late"), Ok("ax-insert"));
+    assert_eq!(t.read(Field::Late), "late");
+
+    // A field that sends and clears itself on Return is empty again
+    // afterwards; a failure would invite the model to send it twice.
+    assert_eq!(t.type_text(Field::Submits, "sent once\n"), Ok("ax-insert"));
+    assert_eq!(t.read(Field::Submits), "");
+}
+
+/// `press ctrl+a` then `type #N`: the text goes in over the selected text, so
+/// a field that ends as it began is not always one that ignored the typing.
+#[test]
+fn replacing_by_element_takes_line_breaks_tabs_and_the_same_text() {
+    if !enabled() {
+        return;
+    }
+    let mut t = Typist::new();
+    let mut failed = Vec::new();
+    for (field, name) in [(Field::Edit, "Edit"), (Field::RichEdit, "RichEdit")] {
+        for text in [
+            "old",
+            "one\ntwo\tthree",
+            "one\ntwo\tthree",
+            "\nafter a break",
+            "\nafter a break",
+            "\r\nafter a break",
+            "same",
+            "same",
+        ] {
+            let done = t.act(field, AxAction::Replace(text.into()));
+            let now = t.read(field);
+            if done != Ok("ax-value") || now != text.replace("\r\n", "\n") {
+                failed.push(format!("{name}: replaced with {text:?}: {done:?}, holds {now:?}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+    // A control that ignores the characters keeps its text: still a failure.
+    let err = t.act(Field::Deaf, AxAction::Replace("one\ntwo".into())).unwrap_err();
+    assert!(err.starts_with("type_not_delivered: "), "{err}");
+    assert_eq!(t.read(Field::Deaf), "kept");
 }
 
 #[test]
