@@ -15,7 +15,6 @@
 //! password field.
 
 use freefall_client_core::backend::{Accessibility, AxAction};
-use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -33,6 +32,7 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXTLENGTH};
 use windows::core::BSTR;
 
+use super::input::Readback;
 use super::probe;
 use crate::background::{self, Msg};
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
@@ -228,7 +228,8 @@ impl WinAx {
 fn edit_window(e: &IUIAutomationElement, target: TargetBinding) -> Option<HWND> {
     // SAFETY: a property read on a live element; 0 means no window of its own.
     let h = unsafe { e.CurrentNativeWindowHandle() }.ok()?;
-    (!h.0.is_null() && probe::pid_of(h) == target.pid && winlist::is_text_control_class(&probe::class_name(h))).then_some(h)
+    (!h.0.is_null() && probe::pid_of(h) == target.pid && winlist::is_text_control_class(&probe::class_name(h)))
+        .then_some(h)
 }
 
 /// One message, sent and waited for (so the text is in before the next
@@ -254,20 +255,33 @@ fn send(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<usize, String
     Ok(out)
 }
 
-/// Appends `text`, as SetValue would: caret to the end, then each
-/// character (Return and Tab as key messages, as in background typing).
-fn type_into(h: HWND, text: &str) -> Result<(), String> {
+/// Appends `text`, as SetValue would: caret to the end, then the messages of
+/// `background::sent_text`. The field is read back once the first plain
+/// characters are in, as raw lines are (`Readback`), and a field that did not
+/// change fails with `type_not_delivered` before the rest is sent.
+fn type_into(uia: &IUIAutomation, h: HWND, target: TargetBinding, text: &str) -> Result<(), String> {
     const EM_SETSEL: u32 = 0x00B1;
+    let send_text = |text: &str| -> Result<(), String> {
+        for m in background::sent_text(text) {
+            match m {
+                Msg::Char { unit } => send(h, background::WM_CHAR, unit as usize, 1)?,
+                Msg::Key { msg, vk } => send(h, msg, vk as usize, background::key_lparam(msg, 0, false))?,
+                _ => return Err("bad_command: element text has no such key".into()),
+            };
+        }
+        Ok(())
+    };
     let end = send(h, WM_GETTEXTLENGTH, 0, 0)?;
     send(h, EM_SETSEL, end, end as isize)?;
-    for m in background::messages(&[PlannedEvent::Unicode { text: text.into() }])? {
-        match m {
-            Msg::Char { unit } => send(h, background::WM_CHAR, unit as usize, 1)?,
-            Msg::Key { msg, vk } => send(h, msg, vk as usize, background::key_lparam(msg, 0, false))?,
-            _ => return Err("bad_command: element text has no such key".into()),
-        };
+    let Some((checked, rest)) = background::split_for_readback(text) else {
+        return send_text(text);
+    };
+    let before = Readback::begin(uia, h, target).map(Readback::at_end);
+    send_text(checked)?;
+    if let Some(before) = before {
+        before.verify(uia, target, checked)?;
     }
-    Ok(())
+    send_text(rest)
 }
 
 fn map_rects(e: &mut UiaElement, region: [f64; 4], frame: [u32; 2]) {
@@ -358,7 +372,7 @@ impl Accessibility for WinAx {
             && let (UiaAct::SetValue(_), AxAction::Insert(text)) = (&act, action)
             && let Some(h) = edit_window(&live, target)
         {
-            type_into(h, text)?;
+            type_into(&self.uia, h, target, text)?;
             return Ok("ax-insert");
         }
         // SAFETY: pattern calls on a live element of the bound target.

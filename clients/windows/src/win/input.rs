@@ -329,7 +329,7 @@ enum TextSource {
     ValuePattern,
 }
 
-struct Readback {
+pub(super) struct Readback {
     hwnd: HWND,
     element: IUIAutomationElement,
     source: TextSource,
@@ -402,6 +402,58 @@ fn read_value_pattern(el: &IUIAutomationElement) -> Option<String> {
 }
 
 impl Readback {
+    /// The text of `h` before typing, or `None` when it must not or cannot be
+    /// read (a password field or one under it, another process, no text).
+    pub(super) fn begin(uia: &IUIAutomation, h: HWND, target: TargetBinding) -> Option<Readback> {
+        if is_password_style(h) {
+            return None;
+        }
+        // SAFETY: read-only UIA queries; password fields and other processes are refused.
+        let el = unsafe { uia.ElementFromHandle(h) }.ok()?;
+        let pid = unsafe { el.CurrentProcessId() }.ok()? as u32;
+        if pid != target.pid || probe::start_time(pid) != Some(target.start_time) {
+            return None;
+        }
+        let control_type = unsafe { el.CurrentControlType() }.ok()?.0;
+        if !background::reads_back_control(control_type) || is_password_or_under(uia, &el, pid) {
+            return None;
+        }
+        if let Ok(tp) = unsafe { el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) } {
+            let (text, selection) = read_text_pattern(&tp)?;
+            return Some(Readback {
+                hwnd: h,
+                element: el,
+                source: TextSource::TextPattern,
+                before: background::FieldSnapshot { text, selection },
+            });
+        }
+        let text = read_value_pattern(&el)?;
+        Some(Readback {
+            hwnd: h,
+            element: el,
+            source: TextSource::ValuePattern,
+            before: background::FieldSnapshot { text, selection: None },
+        })
+    }
+
+    /// The caret was just put after the text, with nothing selected: an
+    /// unchanged field is then a drop even when it already held the typed text.
+    pub(super) fn at_end(mut self) -> Readback {
+        self.before.selection = Some(String::new());
+        self
+    }
+
+    /// `background::verify_typed` on this control.
+    pub(super) fn verify(&self, uia: &IUIAutomation, target: TargetBinding, expected: &str) -> Result<(), String> {
+        background::verify_typed(
+            &self.before,
+            expected,
+            &mut || self.read_after(uia, target),
+            &mut || self.thread_answers(),
+            &mut |ms| std::thread::sleep(Duration::from_millis(ms)),
+        )
+    }
+
     /// Whether the control's thread handles a message within
     /// `SETTLE_TIMEOUT_MS`: sent messages are handled when it next pumps,
     /// ahead of the keys still queued (`verify_typed`'s settle step).
@@ -479,39 +531,6 @@ impl WinInput {
         self.uia.as_ref()
     }
 
-    fn begin_readback(&mut self, h: HWND, target: TargetBinding) -> Option<Readback> {
-        if is_password_style(h) {
-            return None;
-        }
-        let uia = self.uia()?;
-        // SAFETY: read-only UIA queries; password fields and other processes are refused.
-        let el = unsafe { uia.ElementFromHandle(h) }.ok()?;
-        let pid = unsafe { el.CurrentProcessId() }.ok()? as u32;
-        if pid != target.pid || probe::start_time(pid) != Some(target.start_time) {
-            return None;
-        }
-        let control_type = unsafe { el.CurrentControlType() }.ok()?.0;
-        if !background::reads_back_control(control_type) || is_password_or_under(uia, &el, pid) {
-            return None;
-        }
-        if let Ok(tp) = unsafe { el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) } {
-            let (text, selection) = read_text_pattern(&tp)?;
-            return Some(Readback {
-                hwnd: h,
-                element: el,
-                source: TextSource::TextPattern,
-                before: background::FieldSnapshot { text, selection },
-            });
-        }
-        let text = read_value_pattern(&el)?;
-        Some(Readback {
-            hwnd: h,
-            element: el,
-            source: TextSource::ValuePattern,
-            before: background::FieldSnapshot { text, selection: None },
-        })
-    }
-
     fn resolve_key_hwnd(
         uia: Option<&IUIAutomation>,
         focus: &mut Option<HWND>,
@@ -547,7 +566,7 @@ impl WinInput {
 
         if has_unicode && expected.is_some() {
             let h = Self::resolve_key_hwnd(uia, &mut focus, target, self.last_clicked, true)?;
-            readback = self.begin_readback(h, target);
+            readback = uia.and_then(|uia| Readback::begin(uia, h, target));
         }
 
         for m in msgs {
@@ -614,13 +633,7 @@ impl WinInput {
             self.last_clicked = Some((target, h));
         }
         if let (Some(expected), Some(rb), Some(uia)) = (expected.as_deref(), readback, self.uia.as_ref()) {
-            background::verify_typed(
-                &rb.before,
-                expected,
-                &mut || rb.read_after(uia, target),
-                &mut || rb.thread_answers(),
-                &mut |ms| std::thread::sleep(Duration::from_millis(ms)),
-            )?;
+            rb.verify(uia, target, expected)?;
         }
         Ok("pid-events")
     }
