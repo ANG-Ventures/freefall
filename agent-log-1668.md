@@ -264,3 +264,54 @@ the operator's call 12:25 PT 12-25, ruling A: pinned to [Windows VM host]. Use t
 ```text
 This card runs ON pool host [Windows VM host] as login [user], in the existing workspace [path] (the operator, ruling A). If [Windows VM host] is short of memory, wait for it; do not run elsewhere.
 ```
+
+## 2026-12-26 23:10 Message
+
+```text
+A yes
+```
+
+This answers my agent's question: "Do we make the changes the Freefall maintainer asked for on our two open PRs,
+#1667 and #1668?" Option A was "Fix both".
+
+## 2026-12-26 21:08 Task R: Freefall #1668: maintainer's two changes (Return/Tab as characters, read-back), VM proof, rebase, draft reply
+
+````text
+origin: [chat link]
+
+host: [Windows VM host]
+
+Repo: ANG-Ventures/freefall
+
+Runs on [Windows VM host] because the proof needs the Windows VM [Windows VM], which only that host can start and stop.
+
+Maintainer review on upstream PR walidboulanouar/freefall#1668 (ours, from Kyzcreig). The owner said fix it (chat). POST NOTHING upstream and DO NOT push to any `send/*` branch or `fleet`: that would change the live PR or our installed build. The operator reads, shows the owner the reply, and posts after his yes.
+
+State (2026-12-26 21:08 PT): PR head = fork branch `send/windows-background-type-keeps-foreground` = 819487278341 (1 commit on upstream a85dec96a). Upstream main = 58036f2a533b; the PR conflicts. Re-read both before starting.
+
+## The review (dahani9091, 2026-12-26T05:41Z), verbatim
+"At 81948727, two things before it can land:
+1. Return and Tab are sent as WM_KEYDOWN, so classic Edit controls (Notepad included) will likely drop line breaks and tabs. Could you send them as WM_CHAR 0x0D / 0x09 instead, and add a test that types two lines and reads both back?
+2. There is no read-back after typing, so a control that ignores WM_CHAR still reports success. Could you read the value back and fail with `type_not_delivered` when it is unchanged, with a test for that case?"
+
+## Do
+1. First check what upstream main now does for Windows background typing: commit c89fa5c71 names it. If upstream already covers this PR, stop and hand back that finding with the evidence.
+2. Measure his first point on the real VM before changing anything: type two lines and a tab into Windows 11 Notepad and into a plain `Edit` control at 819487278341, read back through UIA, report what arrived. He says "likely"; say what is true.
+3. Rebase onto current upstream main on a new branch `reply/1668-r2`. Label each conflict mechanical or semantic; report a semantic one, do not guess.
+4. Fix: Return and Tab as WM_CHAR 0x0D / 0x09. Read the value back after typing and fail with `type_not_delivered` when it is unchanged. Handle honestly: typing an empty string, a control that normalises line endings, a slow control (bounded wait), a read-back that itself fails. Never read a password field. Check whether `type_not_delivered` already exists in the protocol file; add it there if not. The front window must still never change.
+5. Tests: the two he asked for in clients/windows/tests/e2e_windows.rs (two lines read back; a control that ignores WM_CHAR), plus offline tests where the logic allows. Each red with its part reverted.
+6. Commits authored and committed as Kyzcreig [email]. Push `reply/1668-r2` to the fork only.
+7. Gates, new head vs upstream main on the same host [my own guide]: test-windows, check-windows, client-core tests, make test-brain if Python or protocol changed (compare failing ids), fmt, clippy -D warnings (msvc), ruff. Then the e2e tests on the VM at main and at the new head.
+8. Privacy grep of diff, messages and drafts: no hostnames, card ids, local paths, account or fleet names.
+
+## VM rules [my own guide]
+VM [Windows VM] only: never boot bare-metal Windows, never [another VM]. `[vm tool] start --card <this card> --ttl 2h`. SSH answering does not mean anyone is signed in: wait for `quser` to show `console ... Active` before any `/IT` task. Back up Notepad's saved state first and restore it after. [another app] autostarts and can take the front: close it for the session, leave its autostart alone. At the end remove your files and task, stop the VM, confirm it is off.
+
+## Drafts, as card comments
+- `REPLY DRAFT #1668 r2`: plain English, quote each request, say what was measured, what changed, commit SHA, tests, what was not run. [my own guides].
+- `PR BODY r2`: exact edits needed to the description. Upstream CONTRIBUTING.md ("What a PR needs") wants the before/after proof and commands to match the new head. Say whether the existing demo video still shows true behaviour.
+- `AGENT LOG r2`: the prompts for this round, redacted, to append to agent-log-1668.md on branch `pr-evidence`. Do not push it.
+- `FLEET NOTE`: the smallest patch that carries both fixes to `fleet` (762feb5f5515, older upstream base), and whether it applies cleanly.
+
+Handback: upstream overlap, the VM measurement, conflict list, branch and SHA, gate numbers, VM end state, the four comments.
+````
