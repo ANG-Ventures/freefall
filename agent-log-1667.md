@@ -560,3 +560,50 @@ the operator's call 12:25 PT 12-25, ruling A: pinned to [Windows VM host]. Use t
 ```text
 This card runs ON pool host [Windows VM host] as login [user], in the existing workspace [path] (the operator, ruling A). If [Windows VM host] is short of memory, wait for it; do not run elsewhere.
 ```
+
+## 2026-12-26 23:10 Message
+
+```text
+A yes
+```
+
+This answers my agent's question: "Do we make the changes the Freefall maintainer asked for on our two open PRs,
+#1667 and #1668?" Option A was "Fix both".
+
+## 2026-12-26 21:08 Task N: #1667: the maintainer's two changes, rebase, draft reply
+
+```text
+origin: [chat link]
+
+Repo: [my fork]/freefall
+scope: any
+
+Maintainer review on upstream PR walidboulanouar/freefall#1667 (ours, from Kyzcreig). The owner said fix it ([chat link]). POST NOTHING upstream and DO NOT push to any `send/*` branch or `[my own branch]`: that would change the live PR or our installed build. The operator reads, shows the owner the reply, and posts after his yes.
+
+State (2026-12-26 21:08 PT): PR head = fork branch `send/background-planner-and-recovery` = 7eb757793754 (2 commits on upstream a85dec96a). Upstream main = 58036f2a533b; the PR conflicts. Re-read both before starting.
+
+## The review (dahani9091, 2026-12-26T05:41Z), verbatim
+"At 7eb75779, two things before it can land:
+1. The held ctrl+a outlives a `type` that never arrived (a gate denial, a stop, or the task ending). A later `type` can then replace a whole field, even a different one or in the next task. Could you clear it on those paths, with a test for each?
+2. A refused line can be sent again unchanged, up to MAX_RECOVERIES times. A refused action should never be retried as-is; the planner may only pick a different step. Could you reject an identical retry of a refused action, with a test?"
+
+## Known from the code
+clients/core/src/session.rs: `select_all: bool` is taken (`std::mem::take`) only when the next line runs, so a line that never reaches the client leaves it set. The operator read this in the code; it has not been reproduced. `[my own branch]` has the same shape.
+
+## Do
+1. First check what upstream main now does in this area since a85dec96a (repeat guard, refused batches, refusal feedback, stop handling all changed there). Say which parts of the PR upstream already covers. If the PR is no longer needed, stop and hand back that finding.
+2. Reproduce both points with failing tests on 7eb757793754: a held select-all followed by (a) a gate denial of the `type`, (b) a stop, (c) the task ending and a new task starting; then a `type #N` that must ADD, not replace. And an identical retry of a refused line.
+3. Rebase onto current upstream main on a new branch `reply/1667-r3`. Label each conflict mechanical or semantic; report a semantic one, do not guess.
+4. Fix. Clear the held select-all on every one of those paths. Consider also binding it to the task it was held in, so no missed path can carry it over; keep the smallest change that is correct. Reject an identical retry of a refused action in the brain, so it is never sent; the planner gets told to choose another step. Do not weaken any existing gate or stop. macOS behaviour unchanged unless you say so. One test per path, each red with its part reverted.
+5. Commits authored and committed as Kyzcreig [email]. Push `reply/1667-r3` to the fork only.
+6. Gates, new head vs upstream main on the same host ([my own guide]): make test-brain (compare failing ids), test-linux, test-windows, client-core tests, check-linux, check-windows, fmt, clippy -D warnings (host + msvc), ruff.
+7. Privacy grep of diff, messages and drafts: no hostnames, card ids, local paths, account or [machine group] names.
+
+## Drafts, as card comments
+- `REPLY DRAFT #1667 r3`: plain English, quote each request, say what was true, what changed, commit SHA, tests, what was not run. [my own guides].
+- `PR BODY r3`: exact edits needed to the description. Upstream CONTRIBUTING.md ("What a PR needs") wants the before/after proof and commands to match the new head. Say whether the existing demo videos still show true behaviour.
+- `AGENT LOG r3`: the prompts for this round, redacted, to append to agent-log-1667.md on branch `pr-evidence`. Do not push it.
+- `[MY OWN BRANCH] NOTE`: the smallest patch that carries both fixes to `[my own branch]` (762feb5f5515, older upstream base), and whether it applies cleanly.
+
+Handback: upstream overlap, repro table, conflict list, branch and SHA, gate numbers, the four comments.
+```
