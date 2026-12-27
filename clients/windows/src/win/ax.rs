@@ -14,7 +14,6 @@
 //! password field.
 
 use freefall_client_core::backend::{Accessibility, AxAction};
-use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -28,7 +27,9 @@ use windows::Win32::UI::Accessibility::{
     UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
     UIA_ValuePatternId,
 };
-use windows::Win32::UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXTLENGTH};
+use windows::Win32::UI::WindowsAndMessaging::{
+    ES_PASSWORD, GWL_STYLE, GetWindowLongPtrW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXT, WM_GETTEXTLENGTH,
+};
 use windows::core::BSTR;
 
 use super::probe;
@@ -199,8 +200,23 @@ fn send(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<usize, String
     Ok(out)
 }
 
-/// Appends `text`, as SetValue would: caret to the end, then each
-/// character (Return and Tab as key messages, as in background typing).
+/// The control's text; `None` for a password field, a very long text or no
+/// answer.
+fn text_of(h: HWND) -> Option<String> {
+    // SAFETY: a plain style query.
+    if unsafe { GetWindowLongPtrW(h, GWL_STYLE) } as u32 & ES_PASSWORD as u32 != 0 {
+        return None;
+    }
+    let len = send(h, WM_GETTEXTLENGTH, 0, 0).ok().filter(|n| *n <= 65_536)?;
+    let mut buf = vec![0u16; len + 1];
+    // Windows carries WM_GETTEXT's buffer between processes; its size is passed.
+    let n = send(h, WM_GETTEXT, buf.len(), buf.as_mut_ptr() as isize).ok()?;
+    Some(String::from_utf16_lossy(&buf[..n.min(len)]))
+}
+
+/// Appends `text`, as SetValue would: caret to the end, then the messages of
+/// `background::sent_text`. A field unchanged 1.3 s after the first plain
+/// characters fails with `type_not_delivered`, before the rest is sent.
 /// With `replace`, the whole text is selected first, so `text` types over
 /// it (an empty `text` clears the field), as SetValue(text) would.
 fn type_into(h: HWND, text: &str, replace: bool) -> Result<(), String> {
@@ -216,14 +232,32 @@ fn type_into(h: HWND, text: &str, replace: bool) -> Result<(), String> {
         let end = send(h, WM_GETTEXTLENGTH, 0, 0)?;
         send(h, EM_SETSEL, end, end as isize)?;
     }
-    for m in background::messages(&[PlannedEvent::Unicode { text: text.into() }])? {
-        match m {
-            Msg::Char { unit } => send(h, background::WM_CHAR, unit as usize, 1)?,
-            Msg::Key { msg, vk } => send(h, msg, vk as usize, background::key_lparam(msg, 0, false))?,
-            _ => return Err("bad_command: element text has no such key".into()),
-        };
+    let send_text = |text: &str| -> Result<(), String> {
+        for m in background::sent_text(text) {
+            match m {
+                Msg::Char { unit } => send(h, background::WM_CHAR, unit as usize, 1)?,
+                Msg::Key { msg, vk } => send(h, msg, vk as usize, background::key_lparam(msg, 0, false))?,
+                _ => return Err("bad_command: element text has no such key".into()),
+            };
+        }
+        Ok(())
+    };
+    let Some((checked, rest)) = background::split_for_readback(text) else {
+        return send_text(text);
+    };
+    let before = text_of(h);
+    send_text(checked)?;
+    // Typed over the same text, an unchanged field is what delivery leaves.
+    if before.is_some() && !(replace && before.as_deref() == Some(checked)) {
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(1300);
+        while text_of(h) == before {
+            if std::time::Instant::now() >= end {
+                return Err("type_not_delivered: the target control's text did not change; look at a new screenshot before typing it again".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
     }
-    Ok(())
+    send_text(rest)
 }
 
 fn map_rects(e: &mut UiaElement, region: [f64; 4], frame: [u32; 2]) {
