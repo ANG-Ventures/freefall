@@ -466,7 +466,7 @@
                    "type": "object", "required": ["x", "y"], "additionalProperties": false,
                    "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "display": {"$ref": "#/$defs/DisplayId"}}},
         "frame_seq": {"type": "integer", "minimum": 0},
-        "withdrawn": {"description": "Only on a second `computer.safety.finished` for a line that sent a `target` but was not sent after all (blocked, declined, stale target, repeat guard, stopped): the overlay goes back from that target.",
+        "withdrawn": {"description": "Only on a second `computer.safety.finished` for a line that sent a `target` but was not sent after all (blocked, declined, stale target, repeat guard, stopped): the overlay goes back from that target. Also sent, with the select-all's own `cmd_id`, when the line after a `press ctrl+a` that a client held (`observed.via` ax-select-all) did not reach it: the client drops the select-all, so a later `type #N` adds.",
                       "type": "boolean"}
       },
       "examples": [{"cmd_id": "0001", "risk": 0.1, "outcome": "allow", "reason": "low risk"},

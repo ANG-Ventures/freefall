@@ -525,6 +525,7 @@ class Session:
         self.drive_serial = 0
         self.task_deadline = None
         self.replaces_text = True  # False once the client refused press ctrl+a (an earlier release)
+        self.select_all = None  # the cmd_id of a press ctrl+a the client holds for the next line
         # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
         # only: the lines hold typed text, and benches read just their own run.
         self.acted: deque[tuple] = deque(maxlen=ACTION_TIMES_KEPT)
@@ -599,6 +600,7 @@ class Session:
     async def label(self, value):
         if value in ("Paused", "Listening"):
             self.held.clear()
+            self.select_all = None  # the client drops it on these labels too
         if value != self.status:
             self.status = value
             await self.emit("computer.label.updated", label=value)
@@ -1895,6 +1897,7 @@ class Session:
                             b.carry_sends(replayed)
                             b.carry_not_found(replayed)  # its one recovery turn holds here
                             b.carry_drive(replayed)  # one Drive ask per task; a yes holds
+                            b.refused_for_good = replayed.refused_for_good  # the same task: still never sent again
                             b.hints.append(hint)
                             b.private_hints.append(hint)
                             result = await b.run(routine.request)

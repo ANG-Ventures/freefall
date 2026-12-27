@@ -211,6 +211,8 @@ pub struct Client<T: Transport> {
     stopped: bool,
     /// Background on Linux and Windows: `press ctrl+a` came last, so the
     /// next `type #N` replaces the field's text instead of adding to it.
+    /// Dropped when that line will not come (the brain withdraws it) and
+    /// when the task ends or is stopped.
     select_all: bool,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
@@ -595,6 +597,7 @@ impl<T: Transport> Client<T> {
                     // nothing stays held; the brain forgets its holds here too.
                     self.queue.clear();
                     self.wake = None;
+                    self.select_all = false;
                     self.release_input();
                 }
                 self.labels.push(l.label.clone());
@@ -643,6 +646,7 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
+            BrainEvent::Withdrawn => self.select_all = false,
             BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
@@ -714,10 +718,10 @@ impl<T: Transport> Client<T> {
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
+        // A select-all holds for the very next input line only, refused or not.
+        let select_all = std::mem::take(&mut self.select_all);
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
-        // A select-all holds for the very next input line only.
-        let select_all = std::mem::take(&mut self.select_all);
         if self.holds_select_all() && is_select_all(&line) {
             // No key reaches the app here: remember it, and let the next
             // `type #N` set the field's whole text through accessibility.

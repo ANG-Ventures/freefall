@@ -116,6 +116,7 @@ def test_background_focus_refusal_reaches_the_planner_with_its_reason(monkeypatc
     assert RECOVERY_HINTS["background_focus"] in feedback and "Drive mode" in feedback
 
 
+@pytest.mark.usefixtures("unnamed_points_run")
 def test_linux_background_is_told_it_is_element_only_and_a_refused_click_is_feedback(monkeypatch):
     # The Linux client acts through AT-SPI only in Background mode and
     # refuses pointer and key lines (`elements_only`). The planner is told so
@@ -160,7 +161,7 @@ def test_windows_background_is_told_about_keys_and_a_refused_shortcut_is_feedbac
     # it instead of ending the task.
     as_brain_host(monkeypatch, "windows")
     seen = []
-    planner(monkeypatch, [["press ctrl+shift+left"], ["press backspace"], ['done "edited"']], seen)
+    planner(monkeypatch, [["press ctrl+shift+left"], ["press home"], ['done "edited"']], seen)
     refused = "background_modifiers: shortcuts with modifiers need drive mode on Windows"
 
     async def run():
@@ -171,7 +172,7 @@ def test_windows_background_is_told_about_keys_and_a_refused_shortcut_is_feedbac
             assert first["line"] == "press ctrl+shift+left"
             await refuse(ws, first, refused)
             second = (await until(ws, "computer.commands"))["cmds"][0]
-            assert second["line"] == "press backspace"
+            assert second["line"] == "press home"
             await ack(ws, second)
             last = (await until(ws, "computer.commands"))["cmds"][0]
             assert last["line"] == 'done "edited"'
@@ -592,6 +593,7 @@ RELEASED_REFUSALS = [
 ]
 
 
+@pytest.mark.usefixtures("unnamed_points_run")
 @pytest.mark.parametrize(("platform", "line", "released", "code"), RELEASED_REFUSALS)
 def test_a_released_clients_bad_command_refusal_is_feedback_too(monkeypatch, platform, line, released, code):
     as_brain_host(monkeypatch, platform)
@@ -709,7 +711,8 @@ def test_a_client_that_refuses_select_all_never_gets_the_dependent_write(monkeyp
 
     sent, writes = asyncio.run(run())
     assert writes == [], sent
-    assert sent.count("press ctrl+a") == MAX_RECOVERIES + 1  # a refused line is no repeat: the third one stops the task
+    assert sent == ["press ctrl+a"]  # refused once, never sent again; the third copy stops the task
+    assert len(seen) == MAX_RECOVERIES + 1
 
 
 @pytest.mark.parametrize(("platform", "refusal"), SELECT_ALL_REFUSALS)
@@ -776,3 +779,174 @@ def test_a_select_all_the_repeat_guard_skips_takes_its_type_with_it(monkeypatch,
     sent, writes = asyncio.run(run())
     assert sent == PAIR * 2, sent
     assert len(writes) == 2
+
+
+# #1667 review, round 3: a line the client refused is never sent again as it
+# is, and a held select-all ends with a line that never reached the client.
+def events_of(monkeypatch, platform, turns, answers, tables=(), confirm=False):
+    """Run one task. `answers`: the client's error per line (None: taken; a
+    select-all taken is held, as this release's clients do). `tables`: the
+    element table sent after the i-th answer. Returns the events, the planner's
+    contexts and the end state."""
+    as_brain_host(monkeypatch, platform)
+    seen, events = [], []
+    planner(monkeypatch, turns, seen)
+
+    async def run():
+        async with client("background", platform=platform, target_app="FixtureApp", capabilities=["ax.elements"]) as (
+            ws,
+            s,
+        ):
+            s.cfg.provider = "openrouter:test/planner"
+            s.cfg.max_turns = 6
+            await send(ws, "ax.elements", table="t1", frame_seq=17, frame=[128, 96], elements=[NAME_FIELD])
+            await send(ws, "input.text.append", text="change the name")
+            left = list(tables)
+            async with asyncio.timeout(10):
+                while True:
+                    event = json.loads(await ws.recv())
+                    kind, data = event["type"], event["data"]
+                    events.append((kind, data))
+                    if kind == "confirm.request":
+                        await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=confirm)
+                    if kind == "task.updated" and data.get("state") in ("done", "stopped"):
+                        return data["state"]
+                    for c in data["cmds"] if kind == "computer.commands" else ():
+                        if left:
+                            await send(
+                                ws, "ax.elements", table="t2", frame_seq=17, frame=[128, 96], elements=left.pop(0)
+                            )
+                        error = answers.get(c["line"])
+                        observed = {"via": "ax-select-all"} if c["line"] == "press ctrl+a" else {}
+                        result = dict(ok=False, error=error) if error else dict(ok=True, observed=observed)
+                        await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, **result)])
+
+    state = asyncio.run(run())
+    return events, [context for _, context in seen], state
+
+
+def sent_lines(events):
+    return [c["line"] for kind, data in events if kind == "computer.commands" for c in data["cmds"]]
+
+
+def withdrawn_select_alls(events):
+    """The events between a select-all and the next line sent that take it back."""
+    ids = {c["cmd_id"] for k, d in events if k == "computer.commands" for c in d["cmds"] if c["line"] == "press ctrl+a"}
+    return [
+        d["cmd_id"] for k, d in events if k == "computer.safety.finished" and d.get("withdrawn") and d["cmd_id"] in ids
+    ]
+
+
+@pytest.mark.parametrize(
+    ("platform", "line", "again", "refusal"),
+    [
+        ("windows", "press ctrl+l", "press ctrl+l", "background_modifiers: shortcuts with modifiers need drive mode"),
+        (
+            "windows",
+            "press ctrl+l",
+            "press control+l",
+            "bad_command: shortcuts with modifiers need drive mode on Windows",
+        ),
+        ("linux", "press home", "press home", "elements_only: background mode on Linux acts on elements only"),
+        ("linux", "press #5", "press #5", "element_no_action: the element has no action"),
+        ("windows", 'type #5 "Ada"', 'type #5 "Ada"', "bad_command: the field is read-only"),
+        ("macos", 'open "Other"', 'open "Other"', "off_target_app"),
+    ],
+)
+def test_a_refused_line_is_never_sent_again_as_it_is(monkeypatch, platform, line, again, refusal):
+    turns = [[line], [again, "press end"], ["press tab"], ['done "ok"']]
+    events, contexts, state = events_of(monkeypatch, platform, turns, {line: refusal, again: refusal})
+    assert sent_lines(events) == [line, "press tab", 'done "ok"']  # nor the line after the retry
+    assert state == "done"
+    told = f"{again} was not sent: the app already refused this same line in this task"
+    assert told in contexts[2] and "choose a different step" in contexts[2]
+
+
+def test_a_planner_that_only_repeats_a_refused_line_is_stopped(monkeypatch):
+    refusal = "background_modifiers: shortcuts with modifiers need drive mode"
+    events, contexts, state = events_of(monkeypatch, "windows", [["press ctrl+l"]] * 6, {"press ctrl+l": refusal})
+    assert sent_lines(events) == ["press ctrl+l"]
+    assert state == "stopped" and len(contexts) == MAX_RECOVERIES + 1
+
+
+def test_a_refused_element_is_known_by_what_it_is_not_by_its_number(monkeypatch):
+    # The next table numbers the refused button #6, and #5 is another one.
+    save = dict(NAME_FIELD, role="Button", title="Save", id="save", y=40)
+    turns = [["press #5"], ["press #5"], ["press #6"], ['done "ok"']]
+    refusal = {"press #5": "element_no_action: the element has no action"}
+
+    class Once(dict):
+        def get(self, line):
+            return self.pop(line, None)  # only the first press #5 is refused
+
+    events, contexts, state = events_of(
+        monkeypatch, "linux", turns, Once(refusal), tables=[[save, dict(NAME_FIELD, n=6)]]
+    )
+    assert sent_lines(events) == ["press #5", "press #5", 'done "ok"'] and state == "done"
+    assert "press #6 was not sent" in contexts[3]
+
+
+READ_ONLY = {'type #5 "Ada"': "element_read_only: the field is read-only"}
+ASKS = 'type #5 "sudo rm -rf /\\n"'
+
+
+@pytest.mark.parametrize(
+    ("turns", "answers", "why"),
+    [
+        ([["press ctrl+a", ASKS]], {}, "denied"),
+        ([["press ctrl+a", "press ctrl+esc", 'type #5 "Ada"'], ['done "ok"']], {}, "skipped with its turn"),
+        ([['type #5 "Ada"'], ["press ctrl+a", 'type #5 "Ada"'], ['done "ok"']], READ_ONLY, "refused before"),
+    ],
+    ids=["gate-denial", "rest-of-the-turn", "identical-retry"],
+)
+def test_a_select_all_is_taken_back_when_the_line_after_it_is_not_sent(monkeypatch, turns, answers, why):
+    events, contexts, state = events_of(monkeypatch, "windows", turns, answers)
+    assert sent_lines(events).count("press ctrl+a") == 1 and ASKS not in sent_lines(events)
+    assert len(withdrawn_select_alls(events)) == 1, why
+    if state == "done":
+        assert "that select-all no longer holds" in contexts[-1]
+
+
+def test_a_routine_step_refused_for_good_is_not_sent_again_after_the_hand_off(tmp_path, monkeypatch):
+    # A saved routine hands a refused step to the planner: it is the same task.
+    from freefall.server.session import Session
+    from test_routines import app
+
+    as_brain_host(monkeypatch, "macos")
+    seen, create = [], Session.create
+
+    async def with_planner(self, data):
+        self.cfg.provider = "openrouter:test/planner"
+        return await create(self, data)
+
+    monkeypatch.setattr(Session, "create", with_planner)
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background", platform="macos") as c:
+            planner(monkeypatch, [['type #1 "Jev"']], seen)
+            await c.register()
+            c.reply = {"ok": False, "error": "element_read_only: the field is read-only"}
+            return await c.ask(), c.lines
+
+    done, lines = asyncio.run(run())
+    assert lines == ['type #1 "Jev"'], "the planner's copy never went out"
+    assert done["state"] == "stopped" and "already refused this same line" in seen[1][1]
+
+
+def test_a_select_all_whose_type_was_sent_is_not_taken_back(monkeypatch):
+    events, contexts, state = events_of(monkeypatch, "windows", [PAIR, ['done "ok"']], {})
+    assert sent_lines(events) == [*PAIR, 'done "ok"'] and state == "done"
+    assert withdrawn_select_alls(events) == [] and "no longer holds" not in contexts[-1]
+
+
+@pytest.mark.parametrize("label", ["Paused", "Listening"])
+def test_the_brain_forgets_a_held_select_all_when_the_task_ends(label):
+    # The client drops it on these labels, so the next task hears nothing of it.
+    async def run():
+        async with client("background", platform="linux") as (_, s):
+            await s.label("Working")
+            s.select_all = "c_000000000001"
+            await s.label(label)
+            return s.select_all
+
+    assert asyncio.run(run()) is None

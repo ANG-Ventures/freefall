@@ -8,6 +8,7 @@
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::fakes;
@@ -61,7 +62,10 @@ fn start_brain(token: Option<&str>, script: Option<&str>) -> Option<FakeBrain> {
     };
     let root = repo();
     let data = root.join(".scratch/fake-brain");
-    std::fs::create_dir_all(&data).unwrap();
+    static STARTED: AtomicU32 = AtomicU32::new(0);
+    let nth = STARTED.fetch_add(1, Ordering::Relaxed);
+    let home = data.join(format!("home-{}-{nth}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
     let mut command = Command::new(python);
     command
         .arg(root.join("clients/scripts/fake_brain.py"))
@@ -75,6 +79,10 @@ fn start_brain(token: Option<&str>, script: Option<&str>) -> Option<FakeBrain> {
         .arg("--data-dir")
         .arg(&data)
         .current_dir(&root)
+        // Its own home: the acting lock (~/.freefall) is per user, and tests
+        // that act in Background mode run side by side here.
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("GEMINI_API_KEY")
@@ -440,4 +448,68 @@ fn a_brain_this_launch_did_not_start_is_named_unverified() {
             .any(|l| l == &format!("{} at {}", freefall_client_core::runner::NOT_VERIFIED, b.url)),
         "{out:?}"
     );
+}
+
+/// #1667 review: a select-all held in one task never reaches the next one.
+/// Task 1 holds `press ctrl+a` and ends without its `type` (nothing after it,
+/// or a `type` the gate asks about and this client denies); task 2 types into
+/// the field, which must add to it.
+#[test]
+fn a_select_all_held_in_one_task_never_replaces_a_field_in_the_next() {
+    use freefall_client_core::backend::AxAction;
+
+    let root = repo();
+    std::fs::create_dir_all(root.join(".scratch")).unwrap();
+    let script = format!(".scratch/select_all_{}.txt", std::process::id());
+    for (first, ends) in [
+        ("press ctrl+a\ndone \"selected\"\n", "done"),
+        ("press ctrl+a\ntype #1 \"sudo rm -rf /\\n\"\n", "stopped"),
+    ] {
+        std::fs::write(root.join(&script), first).unwrap();
+        let Some(b) = start_brain(None, Some(&script)) else {
+            return;
+        };
+        let (backends, h) = fakes::backends(Some(APP));
+        h.tree.borrow_mut().push(AxNode {
+            role: "field".into(),
+            title: Some("Message".into()),
+            enabled: true,
+            owner: Some(APP),
+            rect: [540, 340, 200, 40],
+            ..Default::default()
+        });
+        let mut cfg = private_background();
+        cfg.platform = Some("linux".into());
+        let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
+        let mut c = Client::new(cfg, t, backends);
+        c.start(Duration::from_secs(5)).unwrap();
+        let mut run = |text: &str, ends: &str| {
+            c.capture_once().unwrap();
+            c.send_text(text).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let (mut state, mut last) = (String::new(), Instant::now());
+            while Instant::now() < deadline {
+                match c.pump(Duration::from_millis(50)).unwrap() {
+                    Some(BrainEvent::TaskUpdated(t)) if t.state != "active" => state = t.state,
+                    // The label comes last: the brain takes a new task after it.
+                    Some(BrainEvent::Label(l)) if l.label == "Listening" && !state.is_empty() => break,
+                    _ => {}
+                }
+                if last.elapsed() > Duration::from_millis(300) {
+                    c.capture_once().unwrap();
+                    last = Instant::now();
+                }
+            }
+            assert_eq!(state, ends, "{:?} {:?}", c.results, c.log);
+            c.results
+                .iter()
+                .any(|r| r.observed.as_ref().is_some_and(|o| o["via"] == "ax-select-all"))
+        };
+        assert!(run("select the text", ends), "task 1 held the select-all");
+        std::fs::write(root.join(&script), "type #1 \"later\"\ndone \"typed\"\n").unwrap();
+        run("add a word", "done");
+        let acted: Vec<AxAction> = h.acted.borrow().iter().map(|(_, a)| a.clone()).collect();
+        assert_eq!(acted, [AxAction::Insert("later".into())], "after {first:?}");
+    }
+    let _ = std::fs::remove_file(root.join(&script));
 }

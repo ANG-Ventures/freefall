@@ -22,6 +22,7 @@ from ..brain.loop import (
     STOPPED_BEFORE_SEND,
     TASK_COMMIT_ASK,
     Brain,
+    chord_keys,
     global_shortcut,
     select_all,
 )
@@ -475,6 +476,8 @@ class WireSink(Executor):
             # after recovery this line still belongs to its pre-hold frame.
             return ExecResult(cmd, error=s.held_message())
         s.sent_cmd_id = s.cmd_id
+        if cmd.verb in ENDS_SELECT_ALL:
+            s.select_all = None
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if reply is None:
             # Sent, and the app never answered: it may have run. The planner is
@@ -510,6 +513,8 @@ class WireSink(Executor):
         observed = reply.get("observed")
         if isinstance(observed, dict) and isinstance(observed.get("via"), str):
             result.via = observed["via"][:32]
+            if result.via == "ax-select-all":
+                s.select_all = s.cmd_id  # held for the next line (SessionBrain._dispatch)
         if cmd.verb == "open" and isinstance(observed, dict) and observed.get("open") in OPEN_KINDS:
             result.opened_kind = observed["open"]
         if cmd.verb == "open":
@@ -613,6 +618,29 @@ WINDOWS_REFUSALS = {
     "bad_command: no point for the click": "background_drag",
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
+# Refusals that answer the line itself, not what is on screen right now: the
+# same line in the same task gets the same answer, so it is not sent again
+# (SessionBrain.rejects_retry). The others can pass on a second try (a button
+# that was disabled, a window that was in the way, a name that was not found)
+# and go through the gate again, asking again (public #391, #416).
+REFUSED_FOR_GOOD = frozenset(
+    {
+        "elements_only",
+        "element_no_action",
+        "background_modifiers",
+        "element_no_press",
+        "element_read_only",
+        "background_drag",
+        "background_focus",
+        "off_target_app",
+    }
+)
+# The lines a held select-all waits for: whichever comes first uses it up.
+ENDS_SELECT_ALL = MUTATING | {"move", "release"}
+SELECT_ALL_DROPPED = (
+    "The line after press ctrl+a did not run, so that select-all no longer holds: a type #N now adds to the "
+    "field's text. To replace the text, write press ctrl+a again right before type #N."
+)
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 # After the app in front changes (the user switched, or an app came forward on
 # its own, with no line of the brain's to mark focus as moved), the report
@@ -820,6 +848,18 @@ def recoverable(error, mode, platform=None):
     if mode == "drive":
         return DRIVE_HINTS.get(code) if code in DRIVE_RECOVERABLE else None
     return RECOVERY_HINTS.get(code)
+
+
+def same_action(cmd):
+    """A key equal for two lines that do the same thing. An element line goes
+    by the element, not its number: `#3` can be another element in the next table."""
+    if cmd.verb in ELEMENT_REF_VERBS:
+        el = cmd.args["element"]
+        which = tuple(el.get(k) for k in ("role", "title", "label", "id", "x", "y", "w", "h"))
+        return cmd.verb, cmd.args.get("text"), which
+    if cmd.verb == "press":
+        return cmd.verb, frozenset(chord_keys(cmd.args["keys"]))
+    return cmd.verb, cmd.raw
 
 
 def in_parts(cmd):
@@ -1126,6 +1166,7 @@ class SessionBrain(Brain):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.refused_for_good = {}  # same_action -> why, for the lines rejects_retry keeps back
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing
@@ -1361,6 +1402,20 @@ class SessionBrain(Brain):
         await self._start_cmd(cmd, frame)
 
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
+        s = self.executor.s
+        held = getattr(s, "select_all", None)
+        await self._dispatch_line(cmd, timing, frame, assessment, plan)
+        if held is None or s.select_all != held or cmd.verb not in ENDS_SELECT_ALL:
+            return
+        # The client holds a `press ctrl+a` for this line, and the line never
+        # reached it (denied, stopped, skipped, kept back): take the
+        # select-all back, or a later `type #N` would replace a whole field.
+        s.select_all = None
+        self.feedback.append(SELECT_ALL_DROPPED)
+        with suppress(Exception):
+            await s.emit("computer.safety.finished", cmd_id=held, withdrawn=True)
+
+    async def _dispatch_line(self, cmd, timing, frame, assessment=None, plan=None):
         if await self.asks_drive_first(cmd, timing, frame, assessment):
             return
         if cmd.verb == "point" or self.refuses(cmd):
@@ -1382,6 +1437,8 @@ class SessionBrain(Brain):
             return  # too long for Windows Drive: no command id, the model splits it next turn
         if self.refuses_link_after_not_found(cmd, timing, assessment):
             return  # Drive: a name not found never turns into a web page or a download
+        if self.rejects_retry(cmd, timing, assessment):
+            return  # the app refused this same line for good: no command id, the model picks another step
         if not s.local:
             sync_held(self.executor.held, s.state.get("held", []))
         preview = await self._start_cmd(cmd, frame)
@@ -1483,6 +1540,8 @@ class SessionBrain(Brain):
                 if not getattr(s, "replaces_text", True):
                     hint = NO_REPLACE_RECOVERY_HINTS.get(code, hint)
                 self.feedback.append(f"{cmd.raw} did not run ({code}): {hint}")
+                if code in REFUSED_FOR_GOOD:
+                    self.refused_for_good[same_action(cmd)] = f"({code}): {hint}"
             elif self._repeat_blocked and (why or hint):
                 # The repeat guard already skipped a line of this turn, a third
                 # copy of the last two: the turn ends as stuck with its reason.
@@ -1538,6 +1597,37 @@ class SessionBrain(Brain):
         self._refused_turn = True
         self.interrupt("command rejected")
         self.killswitch.trigger(not_installed(self._not_found[1], self._guess))
+        return True
+
+    def rejects_retry(self, cmd, timing, assessment) -> bool:
+        """A line the app refused for good earlier in this task, written again
+        unchanged: never sent. The rest of the turn is skipped, the model is
+        told to pick another step, and it counts as a refusal in a row. In
+        Drive (allowed for this task since) the line may work."""
+        why = self.refused_for_good.get(same_action(cmd)) if self.refused_for_good else None
+        if why is None or cmd.verb == "release" or task_mode(self) == "drive":
+            return False
+        self._not_run(cmd)
+        if assessment is not None:
+            assessment.cancel()
+        timing.dispatched_t = self.clock.now()
+        timing.extra["verdict"] = "deny"
+        timing.extra["refused_before"] = True
+        self.confirmed.append(f"{cmd.as_written} (not sent: the app already refused this line)")
+        self.print(f"  REFUSED {cmd.raw}: the app already refused this line")
+        self._log("retry_rejected", line=cmd.raw)
+        self._finish_timing(timing)
+        self._done_summary = None
+        self._refused_turn = True
+        self.interrupt("command rejected")
+        if self._count_refusal() < MAX_RECOVERIES:
+            self._recoveries += 1
+            self.feedback.append(
+                f"{cmd.raw} was not sent: the app already refused this same line in this task {why} "
+                "Do not write it again, choose a different step."
+            )
+        else:
+            self.killswitch.trigger("command failed or denied")
         return True
 
     def refuses_long_type(self, cmd, timing, assessment) -> bool:
